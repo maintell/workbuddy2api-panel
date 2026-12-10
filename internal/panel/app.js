@@ -588,7 +588,13 @@ $('accBody').addEventListener('click', async ev => {
   try {
     if (a === 'checkin') {
       const r = await api('accounts/' + encodeURIComponent(u) + '/checkin', { method: 'POST' });
-      toast('签到完成' + (r.credits != null ? '，积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '') + (r.checkin_message ? '（' + r.checkin_message + '）' : ''), 'ok');
+      // checkin_ok === false 表示签到确实失败（如登录态失效）：必须显示失败而不是
+      // 「签到完成」，否则 401 会被文案包装成成功。
+      const bad = r.checkin_ok === false;
+      const head = bad ? '签到失败' : (r.enterprise ? '已刷新额度' : '签到完成');
+      const detail = r.checkin_message ? '：' + r.checkin_message : '';
+      const cr = r.credits != null ? '，积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '';
+      toast(head + detail + cr, bad ? 'err' : 'ok');
     } else if (a === 'balance') {
       const r = await api('accounts/' + encodeURIComponent(u) + '/balance', { method: 'POST' });
       toast('余额已更新：' + r.credits + (r.credits_total > 0 ? ' / ' + r.credits_total : ''), 'ok');

@@ -53,3 +53,6 @@ tmp_wb*/
 tmp_*/
 scripts/_mitm*.mjs
 scripts/_tmp*
+
+# 临时解包/抓包目录（asar 提取物，勿入库）
+/tmp*/

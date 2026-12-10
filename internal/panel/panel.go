@@ -621,6 +621,10 @@ func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
 	}
 	checkinMsg := ""
 	checkinDone := false
+	// checkinOK 本次签到是否真的成功（含「今天已签到」幂等拒绝）；失败时前端必须显示
+	// 失败而不是「签到完成」——否则 401 这类终态会被文案包装成成功，误导运维。
+	checkinOK := true
+	needsLogin := false
 	// 企业版无签到体系（上游 400 code 10001「企业账号不支持该操作」）：不发起该调用，
 	// 端点退化为「刷新额度」——企业额度走 get-enterprise-user-usage 口径（见 upstream）。
 	// 前端对企业号不渲染「签到」按钮；此处是 API 侧防御（外部脚本/旧缓存前端仍可能调用）。
@@ -632,14 +636,24 @@ func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
 		if upstream.IsAlreadyCheckin(err) {
 			p.cfg.Pool.NoteCheckinDone(uid)
 			checkinDone = true
+		} else {
+			checkinOK = false
+			// 登录态失效（12153 吊销 / 网关 HTML 401）：重试与冷却都无意义，只提示重登。
+			if upstream.IsDeadSessionError(err) {
+				needsLogin = true
+				checkinMsg = "登录态已失效，需重新登录该账号"
+			}
 		}
 	} else {
 		p.cfg.Pool.NoteCheckinDone(uid)
 		checkinDone = true
 	}
-	resp := map[string]any{"ok": true, "checkin_done": checkinDone}
+	resp := map[string]any{"ok": true, "checkin_done": checkinDone, "checkin_ok": checkinOK}
 	if a.IsEnterprise() {
 		resp["enterprise"] = true
+	}
+	if needsLogin {
+		resp["checkin_needs_login"] = true
 	}
 	if checkinMsg != "" {
 		resp["checkin_message"] = checkinMsg

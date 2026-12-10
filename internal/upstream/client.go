@@ -2499,6 +2499,33 @@ func IsAlreadyCheckin(err error) bool {
 	return false
 }
 
+// IsDeadSessionError 报告 err 是否表示账号登录态已失效（需人工重新登录）。
+//
+// 两类来源：
+//  1. IdP 业务码 12153 / "Offline user session not found"——refresh token 被上游吊销，
+//     续期直接失败；
+//  2. 网关层 HTML 401（openresty / apisix）——access token 被吊销后，billing 域
+//     （balance / daily-checkin）直接返回无业务码的 HTML 401。
+//
+// 与临时网络抖动、限流不同：重试、冷却、换号都无意义，只有重新登录能恢复；面板据此
+// 把「签到失败」与「账号需要重登」区分开，避免把 401 当普通失败反复重试。
+func IsDeadSessionError(err error) bool {
+	var ue *Error
+	if !errors.As(err, &ue) {
+		return false
+	}
+	if ue.Status != http.StatusUnauthorized {
+		return false
+	}
+	for _, m := range sessionDeadMarkers {
+		if strings.Contains(ue.Msg, m) {
+			return true
+		}
+	}
+	lower := strings.ToLower(ue.Msg)
+	return strings.Contains(lower, "openresty") || strings.Contains(lower, "apisix") || strings.Contains(lower, "<html")
+}
+
 func truncate(s string, n int) string {
 	return logfmt.Truncate(s, n)
 }
