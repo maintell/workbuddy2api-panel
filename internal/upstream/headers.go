@@ -14,24 +14,24 @@ import (
 
 const (
 	// defaultClientVersionCN / defaultClientVersionGlobal 出站 WorkBuddy 客户端版本段
-	// （UA 的 `WorkBuddy/<ver>`、X-IDE-Version 与 X-Client-Version）。2026-11-17 复核：
-	// CN = 5.11.3（2026-11-12 构建）、国际版 = 5.11.4（2026-11-16 构建），**两侧版本号
-	// 已分叉**。取自 app.asar package.json + install-manifest，并经 TLS 中间人实抓确认
-	// （国际版 UA 两段均为 5.11.4）。config upstream.client_version 可覆盖（空 = 按 realm 默认）。
-	defaultClientVersionCN     = "5.11.3"
-	defaultClientVersionGlobal = "5.11.4"
+	// （UA 的 `WorkBuddy/<ver>`、X-IDE-Version 与 X-Client-Version）。2026-12-10 复核：
+	// CN = 5.12.3（2026-12-02 构建）、国际版 = 5.12.4（2026-12-08 构建），两侧版本号
+	// 继续分叉。取自 versions/<ver>/resources/install-manifest.json + cli/product.json。
+	// config upstream.client_version 可覆盖（空 = 按 realm 默认）。
+	defaultClientVersionCN     = "5.12.3"
+	defaultClientVersionGlobal = "5.12.4"
 	// defaultSlugCN / defaultSlugGlobal UA 第二段与 X-Client-Product 的品牌段
-	// （2026-11-17 实抓：CN 为 `WorkBuddy`（product.json 无 urlProtocol，回落
-	// applicationName）；国际版为 `workbuddy-ai`（applicationName 即 urlProtocol），
-	// 整条 UA 形如 `WorkBuddy/5.11.4 workbuddy-ai/5.11.4 CLI/2.176.0`）。
+	// （实抓：CN 为 `WorkBuddy`（product.json 无 urlProtocol，回落 applicationName）；
+	// 国际版为 `workbuddy-ai`（applicationName 即 urlProtocol），
+	// 整条 UA 形如 `WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0`）。
 	defaultSlugCN     = "WorkBuddy"
 	defaultSlugGlobal = "workbuddy-ai"
 	// defaultClientPlatform X-Client-Platform 取值：官方桌面端 Windows 版实测 `windows`
 	// （client-identity.js 按 process.platform 映射 windows/macos/linux）。
 	defaultClientPlatform = "windows"
-	// defaultCliVersion 出站 UA 中 `CLI/<ver>` 段版本。5.11.x 自带 CLI = 2.176.0
-	// （cli/package.json 实读）。config upstream.cli_version 可覆盖（空 = 内置默认）。
-	defaultCliVersion = "2.176.0"
+	// defaultCliVersion 出站 UA 中 `CLI/<ver>` 段版本。5.12.x 自带 CLI = 2.181.0
+	// （两侧 cli/package.json 实读一致）。config upstream.cli_version 可覆盖（空 = 内置默认）。
+	defaultCliVersion = "2.181.0"
 
 	originRefererCN     = "https://www.codebuddy.cn"
 	originRefererGlobal = "https://www.workbuddy.ai"

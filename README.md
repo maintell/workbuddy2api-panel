@@ -200,20 +200,20 @@ WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾
 
 > 上游仓库此后已删除，上述第二轮（`ea8b1e5`）即其**删库前的最后一次更新**，本分支已完整吸收。此后本仓库与上游不再有同步关系，演进以本仓库为准。
 
-### 客户端对齐（5.11.3 / 5.11.4，2026-11-17）
+### 客户端对齐（5.12.3 / 5.12.4，2026-12-10）
 
-WorkBuddy 桌面端更新到 **CN 5.11.3 / 国际版 5.11.4**（两侧版本号已分叉），内置 CLI 统一 **2.176.0**。取证方式：解 `app.asar` 读 `buildVlmGatewayHeaders` / `applyGatewayHeaders` / `VlmUpstream` / 新增的 `client-identity` 源码，并用 TLS 中间人（hosts + 自建 CA + 443 终结）抓到带真实登录态的 `POST /v2/chat/completions`（**47 个头、200、body 49 435 → 130 319 字节**）。
+WorkBuddy 桌面端更新到 **CN 5.12.3 / 国际版 5.12.4**（两侧版本号继续分叉），内置 CLI 统一 **2.181.0**。取证方式：解 `app.asar` 读 `buildVlmGatewayHeaders` / `applyGatewayHeaders` / `VlmUpstream` / 新增的 `client-identity` 源码，并用 TLS 中间人（hosts + 自建 CA + 443 终结）抓到带真实登录态的 `POST /v2/chat/completions`（**47 个头、200、body 49 435 → 130 319 字节**）。
 
-| 项 | 实测（5.11.x） | 本仓库处理 |
+| 项 | 实测（5.12.x） | 本仓库处理 |
 |---|---|---|
-| User-Agent | CN `WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0`；国际 `WorkBuddy/5.11.4 workbuddy-ai/5.11.4 CLI/2.176.0` | 版本常量按 realm（5.11.3 / 5.11.4），slug 按 realm |
-| `X-Client-Version` / `-Platform` / `-Product` | 5.11.x 新增头族：`5.11.4` / `windows` / `workbuddy-ai`（CN 为 `WorkBuddy`） | 新增发送（Product 与 UA 第二段同源） |
+| User-Agent | CN `WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0`；国际 `WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0` | 版本常量按 realm（5.11.3 / 5.11.4），slug 按 realm |
+| `X-Client-Version` / `-Platform` / `-Product` | 5.11.x 引入、5.12.x 不变：`5.12.4` / `windows` / `workbuddy-ai`（CN 为 `WorkBuddy`） | 新增发送（Product 与 UA 第二段同源） |
 | `X-Agent-Runtime` | `local-agent`（独立 CLI 直连时是 `other`） | 新增发送 |
 | `baggage` | `buddyId=,buddyName=,codebuddy.session_id=…,codebuddy.conversation_request_id=…` | 新增发送 |
 | 请求体 | 恒 gzip（`Content-Encoding: gzip`），49 435 字节压缩体 → 解压 130 319 | 出站压缩（失败退回明文） |
-| `extra_vars` | 主对话 `{growthEvent:"[…]",initiator:"user"}`；5.11.x 起另带 `harnessMetadata`（`{schemaVersion,harnessVersion,stepIndex,agent:{depth}}`），内部子调用 `initiator` 为 `agent` | 缺省补 `initiator=user`，其余原样透传（不伪造 harness 自报段） |
+| `extra_vars` | 主对话 `{growthEvent:"[…]",initiator:"user"}`；5.11.x 起另带 `harnessMetadata`（5.12.x 增 `contextWindowId`）（`{schemaVersion,harnessVersion,stepIndex,agent:{depth}}`），内部子调用 `initiator` 为 `agent` | 缺省补 `initiator=user`，其余原样透传（不伪造 harness 自报段） |
 | `cache_retention` | 5.11.x 新增顶层字段，实测 `"long"` | 不伪造，客户端带了照常透传 |
-| `X-IDE-*` / `X-Private-Data` | `WorkBuddy` / `5.11.3`·`5.11.4` / `true` | 已对齐 |
+| `X-IDE-*` / `X-Private-Data` | `WorkBuddy` / `5.12.3`·`5.12.4` / `true` | 已对齐 |
 | `X-Domain` | `www.codebuddy.cn`（CN）/ `www.workbuddy.ai`（国际） | 已一致 |
 | `X-Request-ID` = `X-Conversation-Message-ID` | 同值 32 hex；`X-Conversation-Request-ID` = `X-Root-Request-ID` | 已一致 |
 | billing UA | `axios/1.16.1`（主进程内置 axios，未套 WorkBuddy 指纹） | billing 域改用该值 |
