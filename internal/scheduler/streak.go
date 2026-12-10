@@ -35,11 +35,11 @@ func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
 	if credit, err := s.cfg.Upstream.ClaimGift(a); err == nil {
 		log.Printf("streak-bonus %s: 🎊 新手礼包 +%dc", logfmt.Label(a.UID, a.Nickname), credit)
 	}
-	// 补偿改为「先查状态 → 待领才领」（issue #189）：旧写法 `if credit, err :=
-	// ClaimCompensation(...); err == nil` 把「没有补偿」「已经领过」与「领取真的
-	// 失败」压成同一形态，补偿带截止日（实测那次为 10/22）时签到一旦停摆就静默
-	// 过期。现在无待领不记日志，但状态查询失败与领取失败一律显式告警。
-	s.claimCompensationQuiet(a)
+	// 官方补偿领取已停用（2026-12-10）：官方 compensation-status /
+	// claim-compensation 接口对失效账号返回网关 401，且活动长期不存在，每次签到
+	// 顺带打一趟只会产生噪音。原 s.claimCompensationQuiet(a) 调用已移除；底层实现
+	// （upstream.GetCompensationStatus / ClaimCompensation、scheduler.Compensation*）
+	// 与面板入口一并下线，需要恢复时把这三处接回来即可。
 
 	full, err := s.cfg.Upstream.GrowthStreakFull(a)
 	if err != nil {

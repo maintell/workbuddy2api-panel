@@ -1,4 +1,14 @@
-// compensation.go 补偿活动的可观测化执行器（issue #189）。
+// compensation.go 补偿活动的执行器（issue #189）——**2026-12-10 起已停用**。
+//
+// 停用原因：官方 compensation-status / claim-compensation 对失效账号返回网关 401，
+// 且活动长期不存在；面板入口（三个路由 + 前端卡片）与每日签到里的顺带调用均已
+// 移除，因此本文件的导出方法目前**没有生产调用者**（仅测试覆盖）。
+//
+// 保留原因：官方补偿属周期性活动，接口恢复时只需接回三处——panel 三条路由、
+// app.js 补偿卡片、streak.go 中的一次 claimCompensationQuiet。若长期确认不再恢复，
+// 可与 upstream/compensation.go、blackcat.go 的 ClaimCompensation 一并删除。
+//
+// 以下为停用前的原始说明，保留以便恢复时理解设计意图。
 //
 // 承接 internal/upstream/compensation.go 补上的状态查询，把签到排程里那次「盲领」
 // 改成「先查状态 → 待领才领」。解决三个原本无法区分的情形：
