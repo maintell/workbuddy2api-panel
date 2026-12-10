@@ -49,6 +49,9 @@ type checkinSlot struct {
 	// balanceOnly 企业版无签到体系（上游 400 code 10001），只保留余额查询——
 	// 与 RunCheckinNow 的既有口径一致（企业额度是 credit_floor 判定的唯一数据源）。
 	balanceOnly bool
+	// verify 复核轮里「本地已记为已签」的账号：仍向上游确认一次，用于发现
+	// 「本地记了已签、上游其实没记账」的失真（见 checkin_coverage.go 文件头）。
+	verify bool
 }
 
 // checkinGap 下一次发送前应等待的随机间隔。
@@ -93,10 +96,26 @@ func (s *Scheduler) SetCheckinSpread(d time.Duration) {
 	s.schedMu.Unlock()
 }
 
+// effectiveCheckinHours 实际的签到执行时点（已过覆盖保证，见 checkin_coverage.go）。
+func (s *Scheduler) effectiveCheckinHours() []int {
+	s.schedMu.Lock()
+	defer s.schedMu.Unlock()
+	return append([]int(nil), s.checkinHours...)
+}
+
+// EffectiveCheckinHours 供面板/日志读取的实际执行时点（用户配置可能被补齐）。
+func (s *Scheduler) EffectiveCheckinHours() []int { return s.effectiveCheckinHours() }
+
+// isVerifyRound 该窗口小时是否为当日复核轮（最后六小时内、按升序的前两轮）。
+func (s *Scheduler) isVerifyRound(hour int) bool {
+	return isCheckinVerifyHour(hour, s.effectiveCheckinHours())
+}
+
 // checkinPlan 计算某窗口的账号计划（按计划时点升序）。
 //
 // 门控与 RunCheckinNow 逐条对齐：禁用号（除非 include_disabled_in_tasks）、
-// 无凭证、global 跳过；企业版只查余额；当日已签的普通号跳过。
+// 无凭证、global 跳过；企业版只查余额；当日已签的普通号跳过——**复核轮除外**，
+// 复核轮要把已签号带进来向上游确认（覆盖要求「最后六小时至少两次检查是否已签到」）。
 // 偏移截断在 23:45 之前，保证不跨自然日。
 func (s *Scheduler) checkinPlan(start time.Time) []checkinSlot {
 	if s.cfg.Pool == nil {
@@ -112,6 +131,8 @@ func (s *Scheduler) checkinPlan(start time.Time) []checkinSlot {
 	}
 
 	includeDisabled := s.includeDisabledInTasks()
+	// 复核轮判定放在循环外：同一窗口内所有账号共享同一判定，不必每号查一次配置。
+	verifyRound := s.isVerifyRound(start.Hour())
 	var out []checkinSlot
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled && !includeDisabled {
@@ -130,7 +151,11 @@ func (s *Scheduler) checkinPlan(start time.Time) []checkinSlot {
 		if a.IsEnterprise() {
 			sl.balanceOnly = true
 		} else if st.CheckinDone {
-			continue // 本日已签：21 点窗口只补失败号，不再全池空跑
+			// 已签号只进复核轮；普通轮跳过（21 点窗口因此只补失败号）。
+			if !verifyRound {
+				continue
+			}
+			sl.verify = true
 		}
 		if spread > 0 {
 			sl.at = start.Add(time.Duration(hOff % uint64(spread)))
@@ -188,8 +213,24 @@ func (s *Scheduler) runCheckinWindow(ctx context.Context, start time.Time) {
 	if len(plan) == 0 {
 		return
 	}
-	log.Printf("checkin 窗口 %s: %d 个账号错峰签到，最晚 %s",
-		start.Format("15:04"), len(plan), plan[len(plan)-1].at.Format("15:04"))
+	verifyCount := 0
+	for _, sl := range plan {
+		if sl.verify {
+			verifyCount++
+		}
+	}
+	if verifyCount > 0 {
+		log.Printf("checkin 窗口 %s: %d 个账号错峰处理（其中 %d 个为复核，最晚 %s）",
+			start.Format("15:04"), len(plan), verifyCount, plan[len(plan)-1].at.Format("15:04"))
+	} else {
+		log.Printf("checkin 窗口 %s: %d 个账号错峰签到，最晚 %s",
+			start.Format("15:04"), len(plan), plan[len(plan)-1].at.Format("15:04"))
+	}
+	if verifyCount > 0 {
+		// 记一轮复核（每日上限见 checkinVerifyRoundsPerDay）：补签循环据此判断
+		// 当天还差几轮复核，避免重启后漏检。
+		s.noteVerifyRound(start)
+	}
 
 	var last time.Time
 	for _, sl := range plan {
@@ -209,6 +250,11 @@ func (s *Scheduler) runCheckinWindow(ctx context.Context, start time.Time) {
 		log.Printf("checkin-plan %s at=%s", logfmt.Label(sl.uid, sl.nick), sl.at.Format("15:04"))
 		if sl.balanceOnly {
 			s.refreshBalanceFor(sl.uid, "user-resource")
+			continue
+		}
+		if sl.verify {
+			// 复核轮：只确认状态，不重复跑连登管家（本轮没有新增签到）。
+			s.verifyCheckinOne(st)
 			continue
 		}
 		if s.checkinOne(st) {
@@ -243,6 +289,35 @@ func (s *Scheduler) checkinOne(st pool.Status) bool {
 	}
 	s.refreshBalanceFor(st.UID, "user-resource")
 	return done
+}
+
+// verifyCheckinOne 复核一个「本地已记为已签」的账号：向上游确认当日签到状态。
+//
+// 三种结果分别处理：
+//
+//	① 上游幂等拒绝（今天已签到）→ 状态一致，静默（复核是常规动作，不该每天刷屏）；
+//	② 上游返回成功（这次真的签上了）→ 本地状态曾失真（此前那次记录并未真正记账），
+//	   记告警并保留已签标记——此刻已经真正签上，无需重试；
+//	③ 报错（401/网络/限流）→ 只记日志，**不清除已签标记**：复核失败不等于没签上，
+//	   清标记会让当天再签一遍，纯属重复调用。登录态失效单独给出可操作提示。
+func (s *Scheduler) verifyCheckinOne(st pool.Status) {
+	a := s.cfg.Pool.AuthByUID(st.UID)
+	if a == nil || a.IsEnterprise() {
+		return
+	}
+	err := s.cfg.Upstream.DailyCheckin(a)
+	switch {
+	case err == nil:
+		log.Printf("checkin 复核 %s: 本地记为已签但上游实际未签，已补签（本地状态曾失真）",
+			logfmt.Label(st.UID, st.Nickname))
+		s.cfg.Pool.NoteCheckinDone(st.UID)
+	case upstream.IsAlreadyCheckin(err):
+		// 一致：静默。
+	case upstream.IsDeadSessionError(err):
+		log.Printf("checkin 复核 %s: 登录态已失效，需重新登录", logfmt.Label(st.UID, st.Nickname))
+	default:
+		log.Printf("checkin 复核 %s: %v", logfmt.Label(st.UID, st.Nickname), err)
+	}
 }
 
 // streakFor 单账号连登管家（兑换已解锁档位 + 抽完抽奖次数）。

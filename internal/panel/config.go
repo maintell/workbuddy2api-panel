@@ -22,11 +22,19 @@ func (p *Panel) getConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "load config: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":     true,
 		"path":   p.cfg.ConfigPath,
 		"config": cfg,
-	})
+	}
+	// checkin_effective_hours 是「覆盖保证」的实际执行时点：schedule.checkin_hours
+	// 达不到「前后十二小时各 2 次、最后六小时 2 次复核」时会被补齐（见 scheduler
+	// 的 checkin_coverage.go）。配置里保留用户填的原始值，这里回显真正会跑的时点，
+	// 免得对着配置以为只签两次、实际跑了四轮。
+	if p.cfg.Scheduler != nil {
+		resp["checkin_effective_hours"] = p.cfg.Scheduler.EffectiveCheckinHours()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // saveConfig 保存配置：body 直接是配置 JSON（前端按 schema 组装完整对象）。

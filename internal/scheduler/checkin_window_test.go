@@ -216,7 +216,14 @@ func TestCheckinWindowSecondPassOnlyRetriesFailed(t *testing.T) {
 	now := time.Now()
 	// 两个窗口都从「过去」发起：窗口 runner 按计划时点等待，未来时点会真的等到点
 	// （那正是生产行为）。这里要验的是「第二轮只补失败号」，与等待无关。
-	start := now.Add(-3 * time.Hour)
+	//
+	// 时点固定为 10:00 / 11:00（普通轮，不在复核时段 18:00–24:00 内）——
+	// 用 now 派生会让用例在傍晚跑时落进复核轮，已签号被复核，断言随之漂移。
+	y, m, d := now.Date()
+	start := time.Date(y, m, d, 10, 0, 0, 0, now.Location())
+	if start.After(now) {
+		start = start.AddDate(0, 0, -1) // 保证是过去时点，waitUntil 立即返回
+	}
 	s.runCheckinWindow(context.Background(), start)
 	if got := stub.ok.Load(); got != 1 {
 		t.Fatalf("首轮成功次数=%d want 1", got)

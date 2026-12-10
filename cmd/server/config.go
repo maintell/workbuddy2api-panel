@@ -69,7 +69,7 @@ type Config struct {
 	} `json:"cooldown"`
 
 	Schedule struct {
-		CheckinHours   []int `json:"checkin_hours"`   // [9,21]
+		CheckinHours   []int `json:"checkin_hours"`   // [2,10,20,23]
 		TravelHours    []int `json:"travel_hours"`    // [9,21]
 		ActivityHours  []int `json:"activity_hours"`  // [10]
 		KeepaliveHours []int `json:"keepalive_hours"` // [22]
@@ -314,7 +314,7 @@ func Default() *Config {
 	// 缺省 true 靠显式赋值实现（同 Schedule 开关）：JSON 里键缺席时字段保留此值，
 	// 只有显式 false 才关闭来源记录。
 	c.Logging.RequestClientInfo = true
-	c.Schedule.CheckinHours = []int{9, 21}
+	c.Schedule.CheckinHours = []int{2, 10, 20, 23}
 	c.Schedule.CheckinSpreadMinutes = 120
 	c.Schedule.CheckinCatchupEnabled = true
 	c.Schedule.CheckinCatchupMinutes = 30
@@ -665,7 +665,7 @@ func (c *Config) normalize() error {
 	// 空数组与 null 反序列化后覆盖掉 Default() 的排程值（键缺席才保留），在此补齐。
 	// 空 = 未配置 → 回落默认；「禁用」一律走 *_enabled=false，两者互不混淆。
 	if len(c.Schedule.CheckinHours) == 0 {
-		c.Schedule.CheckinHours = []int{9, 21}
+		c.Schedule.CheckinHours = []int{2, 10, 20, 23}
 	}
 	if len(c.Schedule.TravelHours) == 0 {
 		c.Schedule.TravelHours = []int{9, 21}

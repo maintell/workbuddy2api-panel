@@ -290,7 +290,8 @@ func TestNextWakeTravelIndependent(t *testing.T) {
 // TestNextWakeActivityIndependent 活跃上报有独立时点。
 func TestNextWakeActivityIndependent(t *testing.T) {
 	s := New(Config{
-		CheckinHours:   []int{21},
+		// 时点已满足覆盖要求，避免补时点把 10:00 也变成签到轮。
+		CheckinHours:   []int{2, 9, 20, 23},
 		TravelHours:    []int{9},
 		ActivityHours:  []int{10},
 		KeepaliveHours: []int{22},
@@ -328,14 +329,14 @@ func TestNextWakeTravelDisabled(t *testing.T) {
 // TestNextWakeActivityDisabled 活跃上报禁用后排程里不再有活跃时点。
 func TestNextWakeActivityDisabled(t *testing.T) {
 	s := New(Config{
-		CheckinHours:     []int{9, 21},
+		CheckinHours:     []int{2, 9, 20, 23},
 		ActivityHours:    []int{10},
 		ActivityDisabled: true,
 		KeepaliveHours:   []int{22},
 	})
 	at, kinds := s.nextWake(time.Date(2026, 9, 11, 9, 30, 0, 0, time.Local))
-	if want := time.Date(2026, 9, 11, 21, 0, 0, 0, time.Local); !at.Equal(want) {
-		t.Errorf("next=%v want %v（活跃禁用 → 跳过 10:00）", at, want)
+	if want := time.Date(2026, 9, 11, 20, 0, 0, 0, time.Local); !at.Equal(want) {
+		t.Errorf("next=%v want %v（活跃禁用 → 跳过 10:00，下一个是 20:00 签到复核轮）", at, want)
 	}
 	if hasKind(kinds, taskActivity) {
 		t.Errorf("kinds=%v 不应含 activity（已禁用）", kinds)

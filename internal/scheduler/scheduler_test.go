@@ -59,7 +59,9 @@ func TestNextWakeKeepaliveOnly(t *testing.T) {
 // TestNextWakeSameInstantFiresAll 签到与保活配到同一整点时两类任务都要执行。
 func TestNextWakeSameInstantFiresAll(t *testing.T) {
 	s := New(Config{
-		CheckinHours:     []int{9, 22},
+		// 时点本身已满足覆盖要求（前十二小时 2/10、最后六小时 20/22），
+		// 免得起补逻辑把时点改掉、让本用例测的「同整点多任务」变成测补时点。
+		CheckinHours:     []int{2, 10, 20, 22},
 		TravelHours:      []int{}, // 禁用旅行时点干扰（仅测签到+保活同整点）
 		ActivityHours:    []int{}, // 禁用活跃时点干扰
 		KeepaliveHours:   []int{22},
@@ -75,9 +77,9 @@ func TestNextWakeSameInstantFiresAll(t *testing.T) {
 		t.Errorf("kinds=%v want checkin+keepalive（同一时刻两任务）", kinds)
 	}
 
-	// 22 点过后下一次是次日 09:00，且只含签到（旅行/活跃已禁用）。
+	// 22 点过后下一次是次日 02:00（签到首轮），且只含签到（旅行/活跃已禁用）。
 	at, kinds = s.nextWake(time.Date(2026, 9, 11, 22, 30, 0, 0, time.Local))
-	if want := time.Date(2026, 9, 12, 9, 0, 0, 0, time.Local); !at.Equal(want) {
+	if want := time.Date(2026, 9, 12, 2, 0, 0, 0, time.Local); !at.Equal(want) {
 		t.Errorf("next=%v want %v", at, want)
 	}
 	if len(kinds) != 1 || kinds[0] != taskCheckin {

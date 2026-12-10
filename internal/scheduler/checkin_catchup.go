@@ -82,6 +82,10 @@ func (s *Scheduler) catchupPlan(now time.Time, lastCall bool) []checkinSlot {
 		return nil
 	}
 	includeDisabled := s.includeDisabledInTasks()
+	// 最后六小时里若当日复核轮还没做满，本轮顺便把「本地已签」的账号也复核一遍：
+	// 进程在复核时点不在线（重启/升级）时，靠这里补上「今日至少两次检查是否已签到」。
+	// 只有在最后六小时内、且配额未满时才带复核，白天不做无谓的重复调用。
+	verifyNow := now.Hour() >= checkinLastSixStart && s.verifyQuotaLeft(now) > 0
 	var out []checkinSlot
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled && !includeDisabled {
@@ -97,6 +101,12 @@ func (s *Scheduler) catchupPlan(now time.Time, lastCall bool) []checkinSlot {
 			continue
 		}
 		if st.CheckinDone {
+			if !verifyNow {
+				continue
+			}
+			// 复核槽：不受补签次数/退避约束（它不是一次签到尝试）。
+			_, ord := checkinKey(st.UID, now, now.Hour())
+			out = append(out, checkinSlot{uid: st.UID, nick: st.Nickname, at: now, order: ord, verify: true})
 			continue
 		}
 		if !lastCall {
@@ -136,7 +146,17 @@ func (s *Scheduler) runCatchupAt(ctx context.Context, now time.Time, lastCall bo
 	if lastCall {
 		tag = "（最后一班车）"
 	}
-	log.Printf("checkin 补签%s: %d 个未签账号", tag, len(plan))
+	verifyCount := 0
+	for _, sl := range plan {
+		if sl.verify {
+			verifyCount++
+		}
+	}
+	if verifyCount > 0 {
+		log.Printf("checkin 补签%s: %d 个账号（其中 %d 个为复核，补当日漏掉的复核轮）", tag, len(plan), verifyCount)
+	} else {
+		log.Printf("checkin 补签%s: %d 个未签账号", tag, len(plan))
+	}
 
 	var last time.Time
 	for _, sl := range plan {
@@ -153,6 +173,11 @@ func (s *Scheduler) runCatchupAt(ctx context.Context, now time.Time, lastCall bo
 			continue
 		}
 		last = time.Now()
+		if sl.verify {
+			// 复核槽：不记签到尝试（它不是一次签到），也不跑连登管家。
+			s.verifyCheckinOne(st)
+			continue
+		}
 		next := last.Add(checkinCatchupBackoff(st.CheckinAttempts))
 		n := s.cfg.Pool.NoteCheckinAttempt(sl.uid, next)
 		log.Printf("checkin 补签 %s: 第 %d 次尝试（下次允许 %s）",
@@ -160,6 +185,9 @@ func (s *Scheduler) runCatchupAt(ctx context.Context, now time.Time, lastCall bo
 		if s.checkinOne(st) {
 			s.streakFor(sl.uid)
 		}
+	}
+	if verifyCount > 0 {
+		s.noteVerifyRound(now)
 	}
 }
 

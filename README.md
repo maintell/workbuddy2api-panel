@@ -70,7 +70,7 @@ WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾
 | 🔄 **多账号池** | 快过期积分加权 + 成本分层 + 加权随机选号，Top-5 候选 + 防惊群 |
 | 🛡️ **熔断与冷却** | 429 软冷却 600s 起指数退避（封顶 `soft_rate_max`）、404 固定 60s 短冷却、402 硬冷却至次日 04:00、连续失败熔断、在途租约限流 |
 | 🧲 **会话粘性** | 同一会话（`conversation_id`）尽量绑定同一账号，TTL 滚动续期，失败自动解绑，可镜像 Redis 防重启丢失 |
-| ⏰ **定时任务** | 签到（09/21 点起窗口内错峰，末尾自动跑**连登管家**：兑换已解锁档位 + 抽完抽奖次数）+ 活跃上报（10 点，点亮连登 / 解锁领养 + streak 自检）+ 猫猫旅行（09/21 点，独立排程）+ token 保活（22 点），四类独立开关 |
+| ⏰ **定时任务** | 签到（02/10/20/23 点起窗口内错峰，**覆盖保证**：前/后十二小时各 2 轮、最后六小时 2 轮复核，末尾自动跑**连登管家**：兑换已解锁档位 + 抽完抽奖次数）+ 活跃上报（10 点，点亮连登 / 解锁领养 + streak 自检）+ 猫猫旅行（09/21 点，独立排程）+ token 保活（22 点），四类独立开关 |
 | ⚡ **流式 + 非流式** | 出站强制 `stream:true`；SSE 帧按规范白名单重建；非流式由本地聚合为单响应 |
 | 🧠 **推理模型兼容** | DeepSeek 思维链注入（`thinking.type=enabled` + 默认档）、`reasoning_content` 多轮回填、effort 档位自动降级 |
 | 🔍 **联网搜索** | `POST /v1/search/messages` 把上游 `/agenttool/v1/search` 包成 Anthropic Messages 兼容形态（DSH 等客户端的搜索 provider 零改动接入）；复用账号池选号 / 在途租约 / token 刷新 / 错误冷却，出站请求头对齐官方客户端 |
@@ -238,7 +238,7 @@ flowchart LR
         H --> S
         P["账号池\n快过期加权 · 成本分层 · 熔断 · 冷却 · 租约"] --> U
         S["会话粘性路由"] -.绑定镜像.-> REDIS
-        T["定时调度\n签到 09/21 · 旅行 09/21 · 活跃 10 · 保活 22"] --> P
+        T["定时调度\n签到 02/10/20/23 · 旅行 09/21 · 活跃 10 · 保活 22"] --> P
         U["上游 Client\nChatHTTP 流式 · 短 RPC"]
     end
 
@@ -412,7 +412,7 @@ curl -s http://localhost:7863/v1/search/messages \
 | `logging.request_archive_max_mb` | `100` | 请求归档总容量上限（MiB）；超限优先删除最旧文件 |
 | `cooldown.soft_rate` | `600s` | 软限流（429 / 限流文案）冷却基数；同一账号连续触发按 2 倍指数退避 |
 | `cooldown.soft_rate_max` | `2h` | 软冷却指数退避封顶 |
-| `schedule.checkin_hours` | `[9, 21]` | 每日本地时区整点签到 + 余额查询解冻。空数组 / `null` = 未配置回落默认（不是禁用） |
+| `schedule.checkin_hours` | `[2, 10, 20, 23]` | 每日本地时区整点签到 + 余额查询解冻。空数组 / `null` = 未配置回落默认（不是禁用）。**覆盖保证**：配置达不到「前十二小时 2 轮 / 后十二小时 2 轮 / 最后六小时 2 轮复核」时，调度按固定锚点补齐实际执行时点（面板 `GET /panel/api/config` 的 `checkin_effective_hours` 回显真正会跑的时点，配置本身保持用户填的值） |
 | `schedule.checkin_spread_minutes` | `120` | 签到窗口内错峰分钟数：每号按 `(uid, 日期, 窗口)` 哈希偏移，顺序不跟 UID 序；`0` = 不分散。偏移最晚截到 23:45，不跨自然日 |
 | `schedule.checkin_catchup_enabled` | `true` | 每日补签兜底：启动补一轮 + 周期扫未签号 + 23:00 最后一班车；进程整天不在时需外部定时器打 `?pending=1` |
 | `schedule.checkin_catchup_minutes` | `30` | 兜底扫描间隔（分钟）；`0` = 未配置回落 30，关闭请用 `checkin_catchup_enabled=false` |
@@ -557,7 +557,7 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 
 | 分类 | 触发条件 | 账号处置 | 恢复 |
 |---|---|---|---|
-| 余额不足 | HTTP 402 / body 含余额关键词 | 硬冷却到**次日 04:00**（本地时区） | 签到（09/21 点）余额恢复自动解冻 |
+| 余额不足 | HTTP 402 / body 含余额关键词 | 硬冷却到**次日 04:00**（本地时区） | 签到（02/10/20/23 点）余额恢复自动解冻 |
 | 频控 | HTTP 429 / 限流文案（不限状态码） | 软冷却 `soft_rate`（600s 起，连续触发指数退避，封顶 `soft_rate_max`）。**`code 6004`（模型级）带「将在 … 重置」时**冷却到上游重置墙钟并豁免切模型（见[常见问题](#429-code6004模型级限流的冷却语义)） | 到期自动恢复 / 成功清零退避 |
 | Session 失效 | body 含 `Offline user session not found` / `12153` | **连续 3 次**才永久禁用（一次 12153 多为临时抖动：网络 / 闪断 / refresh 竞态）；刷新成功 / 任意成功 / 手工复活清计数 | 人工重新登录（`login.sh`）或 `ReviveDisabled` 复活 |
 | 上游 404 | HTTP 404 | 软冷却固定 60s（不随 `soft_rate`、不单独退避） | 到期自动恢复 |
@@ -603,7 +603,7 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 
 | 任务 | 开关（默认 true） | 时刻（默认） | 行为 |
 |---|---|---|---|
-| 签到 | `schedule.checkin_enabled` | `checkin_hours` `[9, 21]` 整点起 | 窗口内每号按确定性偏移错峰签到（`checkin_spread_minutes`，默认 120）+ 余额查询解冻；**已签号不重复调用**，21 点窗口只补失败号；成功后按号跑**连登管家**；另有**每日兜底**（见下） |
+| 签到 | `schedule.checkin_enabled` | `checkin_hours` `[2, 10, 20, 23]` 整点起 | 窗口内每号按确定性偏移错峰签到（`checkin_spread_minutes`，默认 120）+ 余额查询解冻；**普通轮跳过已签号**、**最后六小时的前两轮做复核**（已签号也向上游确认一次）；成功后按号跑**连登管家**；另有**每日兜底**（见下） |
 | 活跃上报 | `schedule.activity_enabled` | `activity_hours` `[10]` 整点 | 对话活跃上报（`chat_request_send` 事件，必须含 `userId`）；点亮连登 + 解锁 `first_buddy`；每号每天 1 次 |
 | 猫猫旅行 | `schedule.travel_enabled` | `travel_hours` `[9, 21]` 整点 | 独立排程：无猫领养 / `idle` 派出 / `arrived` 领奖 |
 | 保活 | `schedule.keepalive_enabled` | `keepalive_hours` `[22]` 整点 | 全账号刷新 token；session 失效**连续 3 次**才自动禁用 |
@@ -620,6 +620,16 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 - **不跨零点**：偏移最晚截到 23:45（跨零点 = 当天漏签，连登会断）。
 
 `0` = 不分散（整点起按节流逐个签），保持旧行为。签到窗口是长任务，主循环不会等它跑完——同日的活跃/保活整点照常触发。
+
+#### 覆盖保证（`schedule.checkin_hours`）
+
+签到轮次有三条硬要求：**前十二小时（00:00–12:00）至少 2 轮**、**后十二小时（12:00–24:00）至少 2 轮**、**最后六小时（18:00–24:00）至少 2 轮复核**（复核 = 对「本地已记为已签」的账号也向上游确认一次，用来发现「本地记了已签、上游其实没记账」的失真）。
+
+- 配置达不到要求时，调度按固定锚点**补齐实际执行时点**（前半天 `02/10`，最后六小时 `20/23`），用户配置本身不改写——面板 `GET /panel/api/config` 的 `checkin_effective_hours` 回显真正会跑的时点，启动日志也会打印「配置 X 未达标，已补齐 Y」。
+- 默认 `[2, 10, 20, 23]` 本身就满足三条要求，不需要补齐。
+- 复核轮每天最多 2 轮（`checkinVerifyRoundsPerDay`）：最后六小时里排了更多时点时，超出部分按普通轮处理，避免每个已签号被反复确认。
+- 复核的三种结果：上游幂等拒绝 → 一致（静默）；上游返回成功 → 本地状态曾失真，告警并保留已签；报错（401/网络）→ 只记日志，**不清除已签标记**（复核失败不等于没签上）。
+- **重启兜底**：进程在复核时点不在线时，补签循环在最后六小时内发现「当日复核轮没做满」会把已签账号一并复核，直到补够 2 轮（配额计数在内存里，跨零点重置）。
 
 #### 每日兜底（`schedule.checkin_catchup_*`）
 

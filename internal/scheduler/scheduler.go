@@ -107,20 +107,34 @@ type Scheduler struct {
 	// 否则界面 5 秒轮询会让人误以为数据也是 5 秒级新鲜。
 	lastBalanceRefresh atomic.Int64
 
-	// checkinRun 窗口单飞：同一时刻只允许一个签到窗口在跑（9 点窗口跨度大时
-	// 可能与 21 点窗口重叠，叠加并发会重现「多号同秒到达」的旧特征）。
+	// checkinRun 窗口单飞：同一时刻只允许一个签到窗口在跑（窗口跨度大时可能与
+	// 后一个窗口重叠，叠加并发会重现「多号同秒到达」的旧特征）。
 	// 补签循环共用同一把锁：错峰进行中不插队。
 	checkinRun sync.Mutex
 	// checkinWg 跟踪仍在错峰的窗口 goroutine（测试据此确认退出）。
 	checkinWg sync.WaitGroup
 	// checkinCatchupWg 跟踪补签循环 goroutine（测试据此确认退出）。
 	checkinCatchupWg sync.WaitGroup
+
+	// checkinHours 实际执行的签到时点 = 用户配置 ∪ 覆盖补齐（见 checkin_coverage.go）。
+	// 与 cfg.CheckinHours 分开保存的原因：面板要回显用户填的值，调度要跑补齐后的
+	// 值——把补齐结果写回 cfg 会让面板显示用户没填过的小时。
+	// 由 schedMu 保护（Reconfigure 写、nextWake/checkinPlan 读）。
+	checkinHours []int
+
+	// verifyMu 保护下面的当日复核轮计数。
+	verifyMu sync.Mutex
+	// verifyDay 复核计数的归属日（"2006-01-02"，跨零点自然重置）。
+	verifyDay string
+	// verifyCount 当日已完成的复核轮数。内存态、不持久化：进程重启说明可能漏掉了
+	// 一轮复核，重做一次（每号一次幂等的 daily-checkin）比漏检便宜得多。
+	verifyCount int
 }
 
 // New 构建。
 func New(cfg Config) *Scheduler {
 	if len(cfg.CheckinHours) == 0 {
-		cfg.CheckinHours = []int{9, 21}
+		cfg.CheckinHours = append([]int(nil), defaultCheckinHours...)
 	}
 	if len(cfg.TravelHours) == 0 {
 		cfg.TravelHours = []int{9, 21}
@@ -134,13 +148,26 @@ func New(cfg Config) *Scheduler {
 	if len(cfg.BlackcatHours) == 0 {
 		cfg.BlackcatHours = []int{23}
 	}
-	return &Scheduler{
+	s := &Scheduler{
 		cfg:           cfg,
 		adoptTried:    make(map[string]string),
 		rearmSchedule: make(chan struct{}, 1),
 		rearmBalance:  make(chan struct{}, 1),
 		rearmSweep:    make(chan struct{}, 1),
 		rearmCatchup:  make(chan struct{}, 1),
+	}
+	s.refreshCheckinHoursLocked()
+	return s
+}
+
+// refreshCheckinHoursLocked 重算实际执行的签到时点（New 里是构造期单线程调用；
+// Reconfigure 调用时必须已持 schedMu）。配置未达标时按锚点补齐并记一行日志。
+func (s *Scheduler) refreshCheckinHoursLocked() {
+	eff, added := EnsureCheckinCoverage(s.cfg.CheckinHours)
+	s.checkinHours = eff
+	if len(added) > 0 {
+		log.Printf("签到排程: 要求前十二小时 %d 次、后十二小时 %d 次、最后六小时 %d 次复核；配置 %v 未达标，已补齐 %v（实际执行 %v）",
+			checkinFirstHalfNeed, checkinLastHalfNeed, checkinLastSixNeed, s.cfg.CheckinHours, added, eff)
 	}
 }
 
@@ -198,6 +225,8 @@ func (s *Scheduler) Reconfigure(checkinHours, travelHours, activityHours, keepal
 	s.schedMu.Lock()
 	if len(checkinHours) > 0 {
 		s.cfg.CheckinHours = checkinHours
+		// 覆盖保证：配置未达标时补齐实际执行时点（用户配置本身保持原样，面板回显用）。
+		s.refreshCheckinHoursLocked()
 	}
 	if len(travelHours) > 0 {
 		s.cfg.TravelHours = travelHours
@@ -266,7 +295,10 @@ const (
 // 排程参数在 schedMu 下快照，与 Reconfigure 的并发写隔离。
 func (s *Scheduler) nextWake(now time.Time) (time.Time, []taskKind) {
 	s.schedMu.Lock()
-	checkinHours, keepaliveHours, blackcatHours := s.cfg.CheckinHours, s.cfg.KeepaliveHours, s.cfg.BlackcatHours
+	// 签到用补齐后的实际时点（s.checkinHours），不是用户配置的 cfg.CheckinHours——
+	// 覆盖保证要求的轮次若不补进排程，就永远是纸面条款。
+	checkinHours := append([]int(nil), s.checkinHours...)
+	keepaliveHours, blackcatHours := s.cfg.KeepaliveHours, s.cfg.BlackcatHours
 	travelHours, activityHours := s.cfg.TravelHours, s.cfg.ActivityHours
 	checkinOff, keepaliveOff, blackcatOff := s.cfg.CheckinDisabled, s.cfg.KeepaliveDisabled, s.cfg.BlackcatDisabled
 	growthHours, growthOff := s.cfg.GrowthHours, s.cfg.GrowthDisabled
