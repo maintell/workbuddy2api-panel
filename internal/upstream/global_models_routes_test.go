@@ -158,7 +158,7 @@ func TestDesktopUAForGlobalAccount(t *testing.T) {
 	// CN 账号：同平台段，版本取 5.8.3。
 	cn := &auth.Auth{UID: "u2", Domain: "copilot.tencent.com"}
 	cn.BackfillRealm()
-	if want := "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0"; c.defaultWorkBuddyUAFor(cn) != want {
+	if want := "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"; c.defaultWorkBuddyUAFor(cn) != want {
 		t.Errorf("cn desktop UA = %q, want %q", c.defaultWorkBuddyUAFor(cn), want)
 	}
 }

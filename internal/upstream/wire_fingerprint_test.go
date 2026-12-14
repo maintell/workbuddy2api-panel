@@ -175,3 +175,33 @@ func TestGzipBodyRoundTrip(t *testing.T) {
 		t.Errorf("suspicious compressed length: %d (src %d)", len(out), len(src))
 	}
 }
+
+// TestUserAgentCLIVersionPerRealm 两侧自带 CLI 已分叉（CN 2.185.0 / 国际 2.181.0），
+// UA 的 CLI 段必须按 realm 取——用一个全局常量会让其中一侧的 UA 永远对不上。
+func TestUserAgentCLIVersionPerRealm(t *testing.T) {
+	c := New()
+	cn := &auth.Auth{AccessToken: "t", Domain: "www.codebuddy.cn", UID: "u1"}
+	global := &auth.Auth{AccessToken: "t", Domain: "www.workbuddy.ai", UID: "u2"}
+
+	wantCN := "WorkBuddy/" + defaultClientVersionCN + " WorkBuddy/" + defaultClientVersionCN + " CLI/" + defaultCliVersionCN
+	if got := c.userAgent(cn); got != wantCN {
+		t.Errorf("CN UA = %q, want %q", got, wantCN)
+	}
+	wantGlobal := "WorkBuddy/" + defaultClientVersionGlobal + " " + defaultSlugGlobal + "/" +
+		defaultClientVersionGlobal + " CLI/" + defaultCliVersionGlobal
+	if got := c.userAgent(global); got != wantGlobal {
+		t.Errorf("global UA = %q, want %q", got, wantGlobal)
+	}
+	if defaultCliVersionCN == defaultCliVersionGlobal {
+		t.Error("两侧 CLI 版本实测已分叉（2.185.0 / 2.181.0），常量不应相等")
+	}
+
+	// 显式 config cli_version 仍然对两个 realm 都生效（覆盖优先）。
+	c2 := New()
+	c2.CliVersion = "9.9.9"
+	for _, a := range []*auth.Auth{cn, global} {
+		if ua := c2.userAgent(a); !strings.Contains(ua, "CLI/9.9.9") {
+			t.Errorf("显式 cli_version 未生效：%q", ua)
+		}
+	}
+}

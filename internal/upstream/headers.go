@@ -14,24 +14,27 @@ import (
 
 const (
 	// defaultClientVersionCN / defaultClientVersionGlobal 出站 WorkBuddy 客户端版本段
-	// （UA 的 `WorkBuddy/<ver>`、X-IDE-Version 与 X-Client-Version）。2026-12-10 复核：
-	// CN = 5.12.3（2026-12-02 构建）、国际版 = 5.12.4（2026-12-08 构建），两侧版本号
-	// 继续分叉。取自 versions/<ver>/resources/install-manifest.json + cli/product.json。
-	// config upstream.client_version 可覆盖（空 = 按 realm 默认）。
-	defaultClientVersionCN     = "5.12.3"
+	// （UA 的 `WorkBuddy/<ver>`、X-IDE-Version 与 X-Client-Version）。2026-12-14 复核：
+	// CN = 5.13.1（安装版本 37.10.3-47，2026-12-10 构建）、国际版 = 5.12.4（2026-12-08
+	// 构建），两侧版本号继续分叉。取自 versions/<ver>/resources/install-manifest.json
+	// + cli/product.json。config upstream.client_version 可覆盖（空 = 按 realm 默认）。
+	defaultClientVersionCN     = "5.13.1"
 	defaultClientVersionGlobal = "5.12.4"
 	// defaultSlugCN / defaultSlugGlobal UA 第二段与 X-Client-Product 的品牌段
 	// （实抓：CN 为 `WorkBuddy`（product.json 无 urlProtocol，回落 applicationName）；
 	// 国际版为 `workbuddy-ai`（applicationName 即 urlProtocol），
-	// 整条 UA 形如 `WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0`）。
+	// 整条 UA 形如 `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`）。
 	defaultSlugCN     = "WorkBuddy"
 	defaultSlugGlobal = "workbuddy-ai"
 	// defaultClientPlatform X-Client-Platform 取值：官方桌面端 Windows 版实测 `windows`
 	// （client-identity.js 按 process.platform 映射 windows/macos/linux）。
 	defaultClientPlatform = "windows"
-	// defaultCliVersion 出站 UA 中 `CLI/<ver>` 段版本。5.12.x 自带 CLI = 2.181.0
-	// （两侧 cli/package.json 实读一致）。config upstream.cli_version 可覆盖（空 = 内置默认）。
-	defaultCliVersion = "2.181.0"
+	// defaultCliVersionCN / defaultCliVersionGlobal 出站 UA 中 `CLI/<ver>` 段版本。
+	// 2026-12-14 复核：CN 桌面端自带 CLI 2.185.0、国际版仍是 2.181.0——**两侧也分叉了**，
+	// 故按 realm 取（此前两侧同为 2.181.0，用一个常量即可）。
+	// config upstream.cli_version 可覆盖（空 = 按 realm 默认）。
+	defaultCliVersionCN     = "2.185.0"
+	defaultCliVersionGlobal = "2.181.0"
 
 	originRefererCN     = "https://www.codebuddy.cn"
 	originRefererGlobal = "https://www.workbuddy.ai"
@@ -60,12 +63,16 @@ func (c *Client) clientVersionFor(a *auth.Auth) string {
 	return defaultClientVersionCN
 }
 
-// cliVersion 生效的 CLI 版本：Client.CliVersion 非空则取之，否则内置默认 defaultCliVersion。
-func (c *Client) cliVersion() string {
+// cliVersionFor 生效的 CLI 版本：Client.CliVersion 非空则取之，否则按 realm 默认
+// （CN 2.185.0 / 国际 2.181.0，两侧自带 CLI 已分叉）。
+func (c *Client) cliVersionFor(a *auth.Auth) string {
 	if c != nil && c.CliVersion != "" {
 		return c.CliVersion
 	}
-	return defaultCliVersion
+	if a != nil && a.IsGlobal() {
+		return defaultCliVersionGlobal
+	}
+	return defaultCliVersionCN
 }
 
 // slugFor 返回按 realm 的品牌段：CN `WorkBuddy` / 国际 `workbuddy-ai`。
@@ -86,7 +93,7 @@ func (c *Client) slugFor(a *auth.Auth) string {
 func (c *Client) defaultWorkBuddyUAFor(a *auth.Auth) string {
 	v := c.clientVersionFor(a)
 	ua := "WorkBuddy/" + v + " " + c.slugFor(a) + "/" + v
-	if cli := c.cliVersion(); cli != "" {
+	if cli := c.cliVersionFor(a); cli != "" {
 		ua += " CLI/" + cli
 	}
 	return ua
