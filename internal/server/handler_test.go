@@ -971,8 +971,29 @@ func TestChatModelForbiddenByAccountTypeReturns400(t *testing.T) {
 	}
 }
 
+// TestModelsEndpoint /v1/models 基本形状：object=list、含 cn: 前缀模型。
+//
+// 上游必须打桩：原实现用 upstream.New() 拿假 token 打真实 CN 模型接口——上游
+// 网关对非真实凭证回 HTML 401 后该用例整条挂掉，卡住 v1.15.16 发版（既存脆弱
+// 测试，与保活改动无关）。模型目录的丰富字段断言见 TestModelsDynamic。
 func TestModelsEndpoint(t *testing.T) {
-	h := NewHandler(Config{Pool: testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}), Upstream: upstream.New()})
+	dynamicModelsCache.Lock()
+	dynamicModelsCache.ids = nil
+	dynamicModelsCache.fetched = time.Time{}
+	dynamicModelsCache.lastFail = time.Time{}
+	dynamicModelsCache.Unlock()
+	t.Cleanup(func() {
+		dynamicModelsCache.Lock()
+		dynamicModelsCache.ids = nil
+		dynamicModelsCache.fetched = time.Time{}
+		dynamicModelsCache.lastFail = time.Time{}
+		dynamicModelsCache.Unlock()
+	})
+
+	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
+		return 200, `{"code":0,"data":{"models":[{"id":"glm-5.2"},{"id":"glm-5.3"},{"id":"deepseek-v4.1-flash"},{"id":"kimi-k3-1"},{"id":"minimax-m3"}]}}`, false
+	})
+	h := NewHandler(Config{Pool: testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}), Upstream: up})
 	req := httptest.NewRequest("GET", "/v1/models", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
