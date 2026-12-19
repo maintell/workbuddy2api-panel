@@ -1075,3 +1075,57 @@ func TestScheduleCheckinCatchupInvalid(t *testing.T) {
 		}
 	}
 }
+
+// TestScheduleKeepaliveSpreadDefault 缺省 60 分钟：窗口内每号按其确定性偏移错峰刷新。
+func TestScheduleKeepaliveSpreadDefault(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "c.json")
+	if err := os.WriteFile(fp, []byte(`{"schedule":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Schedule.KeepaliveSpreadMinutes; got != 60 {
+		t.Errorf("keepalive_spread_minutes=%d want 60", got)
+	}
+}
+
+// TestScheduleKeepaliveSpreadExplicitZero 显式 0 = 不分散，必须保留。
+func TestScheduleKeepaliveSpreadExplicitZero(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "c.json")
+	if err := os.WriteFile(fp, []byte(`{"schedule":{"keepalive_spread_minutes":0}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Schedule.KeepaliveSpreadMinutes; got != 0 {
+		t.Errorf("keepalive_spread_minutes=%d want 0（显式关闭不许被回落）", got)
+	}
+}
+
+// TestScheduleKeepaliveSpreadInvalid 负值/超上限启动即报错，别静默当成别的值。
+func TestScheduleKeepaliveSpreadInvalid(t *testing.T) {
+	for _, body := range []string{
+		`{"schedule":{"keepalive_spread_minutes":-1}}`,
+		`{"schedule":{"keepalive_spread_minutes":721}}`,
+	} {
+		dir := t.TempDir()
+		fp := filepath.Join(dir, "c.json")
+		if err := os.WriteFile(fp, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(fp)
+		if err == nil {
+			t.Errorf("%s: want error", body)
+			continue
+		}
+		if !strings.Contains(err.Error(), "keepalive_spread_minutes") {
+			t.Errorf("%s: error 未指向字段: %v", body, err)
+		}
+	}
+}

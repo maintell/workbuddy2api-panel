@@ -92,6 +92,18 @@ func (a *Auth) RefreshTokenValue() string {
 	return a.RefreshToken
 }
 
+// ExpiresAtValue 加锁读取 access token 的到期 Unix 秒（0 = 未知/未设）。
+// RefreshToken 在锁内改写 ExpiresAt，status/面板展示 token 剩余寿命时必须
+// 走本方法（与 AccessTokenValue 同因）。
+func (a *Auth) ExpiresAtValue() int64 {
+	if a == nil {
+		return 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.ExpiresAt
+}
+
 // globalEnabled 全局开关：global realm 是否路由（D5 双保险）。
 // 默认开启（与 config global.enabled 缺省 true 一致）：Realm() 正常按显式 realm/
 // domain 判定 global/cn。显式 SetGlobalEnabled(false)（config "enabled": false）关闭

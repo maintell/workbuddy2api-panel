@@ -986,7 +986,11 @@ func (c *Client) doJSON(req *http.Request) (json.RawMessage, error) {
 	}
 	if resp.StatusCode >= 400 {
 		kind := Classify(resp.StatusCode, string(raw))
-		return nil, &Error{Kind: kind, Status: resp.StatusCode, Msg: truncate(string(raw), 200)}
+		ue := &Error{Kind: kind, Status: resp.StatusCode, Msg: truncate(string(raw), 200)}
+		if d, ok := ParseRetryAfter(resp.Header); ok {
+			ue.RetryAfter = d
+		}
+		return nil, ue
 	}
 	var env apiEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {

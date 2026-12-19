@@ -32,7 +32,7 @@ import (
 )
 
 // appVersion 网关版本（fork 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.15.15-panel"
+const appVersion = "1.15.16-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -193,16 +193,17 @@ func main() {
 	upstream.SetModelCatalogPath(stateSibling(cfg.StateFile, "model.json"))
 
 	sch := scheduler.New(scheduler.Config{
-		Pool:           p,
-		Upstream:       up,
-		CheckinHours:   cfg.Schedule.CheckinHours,
-		CheckinSpread:  time.Duration(cfg.Schedule.CheckinSpreadMinutes) * time.Minute,
-		CheckinCatchup: cfg.CheckinCatchupInterval,
-		TravelHours:    cfg.Schedule.TravelHours,
-		ActivityHours:  cfg.Schedule.ActivityHours,
-		KeepaliveHours: cfg.Schedule.KeepaliveHours,
-		BlackcatHours:  cfg.Schedule.BlackcatHours,
-		GrowthHours:    cfg.Schedule.GrowthHours,
+		Pool:            p,
+		Upstream:        up,
+		CheckinHours:    cfg.Schedule.CheckinHours,
+		CheckinSpread:   time.Duration(cfg.Schedule.CheckinSpreadMinutes) * time.Minute,
+		CheckinCatchup:  cfg.CheckinCatchupInterval,
+		KeepaliveSpread: time.Duration(cfg.Schedule.KeepaliveSpreadMinutes) * time.Minute,
+		TravelHours:     cfg.Schedule.TravelHours,
+		ActivityHours:   cfg.Schedule.ActivityHours,
+		KeepaliveHours:  cfg.Schedule.KeepaliveHours,
+		BlackcatHours:   cfg.Schedule.BlackcatHours,
+		GrowthHours:     cfg.Schedule.GrowthHours,
 		// 快过期积分优先消耗：签到/余额刷新按此窗口分桶（issue:积分过期）。
 		ExpiringSoonWindow: cfg.ExpiringSoonDur,
 		CheckinDisabled:    !cfg.Schedule.CheckinEnabled,
@@ -246,8 +247,11 @@ func main() {
 	}
 	if !cfg.Schedule.KeepaliveEnabled {
 		log.Printf("token 保活已禁用（schedule.keepalive_enabled=false）")
+	} else if cfg.Schedule.KeepaliveSpreadMinutes > 0 {
+		log.Printf("token 保活已启用：%v 点起窗口内错峰 %d 分钟（每号确定性偏移，瞬时失败自动重试）",
+			cfg.Schedule.KeepaliveHours, cfg.Schedule.KeepaliveSpreadMinutes)
 	} else {
-		log.Printf("token 保活已启用：%v 点", cfg.Schedule.KeepaliveHours)
+		log.Printf("token 保活已启用：%v 点（未开启错峰）", cfg.Schedule.KeepaliveHours)
 	}
 	switch {
 	case !cfg.Schedule.BlackcatEnabled:
@@ -582,6 +586,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	sch.SetIncludeDisabledInTasks(newCfg.Schedule.IncludeDisabledInTasks)
 	sch.SetCheckinSpread(time.Duration(newCfg.Schedule.CheckinSpreadMinutes) * time.Minute)
 	sch.SetCheckinCatchup(newCfg.CheckinCatchupInterval)
+	sch.SetKeepaliveSpread(time.Duration(newCfg.Schedule.KeepaliveSpreadMinutes) * time.Minute)
 
 	return restartRequiredFields(newCfg), nil
 }

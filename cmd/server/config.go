@@ -86,6 +86,11 @@ type Config struct {
 		// 「最后一轮全失败」这两类漏签。
 		CheckinCatchupEnabled bool `json:"checkin_catchup_enabled"` // 缺省 true；false = 关闭
 		CheckinCatchupMinutes int  `json:"checkin_catchup_minutes"` // 缺省 30；<=0 回落 30
+		// KeepaliveSpreadMinutes 保活窗口分散分钟数：窗口内每个账号按 (uid, 日期,
+		// 窗口) 哈希派生的偏移错峰刷新（见 internal/scheduler/keepalive_window.go）。
+		// 0 = 不分散（整点按节流逐个刷新）。默认 60：原实现整点全池同秒连打
+		// /token/refresh 被上游 429 限流，每天约一半账号续不上直到 token 过期。
+		KeepaliveSpreadMinutes int `json:"keepalive_spread_minutes"` // 缺省 60；0 = 不分散
 		// CheckinEnabled/TravelEnabled/ActivityEnabled/KeepaliveEnabled/BlackcatEnabled 显式禁用开关（缺省 true）。
 		//
 		// 为什么用独立 bool 而不是空数组/哨兵值表意"禁用"：
@@ -316,6 +321,7 @@ func Default() *Config {
 	c.Logging.RequestClientInfo = true
 	c.Schedule.CheckinHours = []int{2, 10, 20, 23}
 	c.Schedule.CheckinSpreadMinutes = 120
+	c.Schedule.KeepaliveSpreadMinutes = 60
 	c.Schedule.CheckinCatchupEnabled = true
 	c.Schedule.CheckinCatchupMinutes = 30
 	c.Schedule.TravelHours = []int{9, 21}
@@ -702,6 +708,9 @@ func (c *Config) normalize() error {
 	if err := c.validateCheckinSpread(); err != nil {
 		return err
 	}
+	if err := c.validateKeepaliveSpread(); err != nil {
+		return err
+	}
 	if err := c.validateCheckinCatchup(); err != nil {
 		return err
 	}
@@ -806,6 +815,16 @@ func (c *Config) validateCheckinCatchup() error {
 	m := c.Schedule.CheckinCatchupMinutes
 	if m < 0 || m > 720 {
 		return fmt.Errorf("schedule.checkin_catchup_minutes: %d 超出范围（0-720 分钟）；0 = 未配置回落 30，关闭请设 schedule.checkin_catchup_enabled=false", m)
+	}
+	return nil
+}
+
+// validateKeepaliveSpread 校验保活窗口分散时长。0 = 不分散（保持旧行为）；
+// 负值与超上限快速失败（静默夹取会让面板显示值与真实排程不一致）。
+func (c *Config) validateKeepaliveSpread() error {
+	m := c.Schedule.KeepaliveSpreadMinutes
+	if m < 0 || m > 720 {
+		return fmt.Errorf("schedule.keepalive_spread_minutes: %d 超出范围（0-720 分钟）；0 = 不分散，关闭保活请设 schedule.keepalive_enabled=false", m)
 	}
 	return nil
 }

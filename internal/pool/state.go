@@ -591,6 +591,12 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 	if e.checkinAttemptDay == day {
 		attempts, nextAt = e.checkinAttempts, e.checkinNextAt
 	}
+	// token 到期时刻（expiresAt 为 0 → 未知，nil 省略）。
+	var tokenExp *time.Time
+	if exp := e.a.ExpiresAtValue(); exp > 0 {
+		t := time.Unix(exp, 0)
+		tokenExp = &t
+	}
 	st := Status{
 		UID: uid,
 		// 限额台账（issue #36）：仅「带解析时间 6004 的模型级软冷却」仍在生效时非空，
@@ -617,6 +623,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		CheckinDone:              e.lastCheckinDay == day,
 		CheckinAttempts:          attempts,
 		CheckinNextAt:            nextAt,
+		TokenExpiresAt:           tokenExp,
 		TokenUsage:               e.tokenUsage,
 		LastSuccessTime:          e.lastSuccess,
 		LastErrTime:              e.lastErr,

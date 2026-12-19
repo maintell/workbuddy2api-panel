@@ -120,6 +120,9 @@ type Status struct {
 	// 尝试，配置时点的正常窗口不受该台账限制。
 	CheckinAttempts int       `json:"checkin_attempts,omitempty"`
 	CheckinNextAt   time.Time `json:"checkin_next_at,omitempty"`
+	// TokenExpiresAt access token 到期时刻（来自刷新响应 expiresIn；nil = 未知，
+	// JSON 省略）。面板据此在到期前告警——"登录态直接过期"不应毫无预兆。
+	TokenExpiresAt *time.Time `json:"token_expires_at,omitempty"`
 	// ModelCosts 每模型实测成本台账（P1-anti-monopoly 可观测性）：运维据此自查
 	//「为什么总选它」——tier 0（免费）垄断 / tier 2 单价排序一眼可见。
 	// 仅 modelCostTTL 内的有效观测，每模型一行（cost_per_1k + last_seen +

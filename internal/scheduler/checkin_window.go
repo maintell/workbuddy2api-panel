@@ -62,12 +62,13 @@ func checkinGap() time.Duration {
 	return checkinAccountGapMin + time.Duration(rand.Int63n(int64(checkinAccountGapMax-checkinAccountGapMin)))
 }
 
-// checkinKey 由 (uid, 日期, 窗口小时) 派生两个确定性数值：偏移与排序键。
+// spreadKey 由 (前缀, uid, 日期, 窗口小时) 派生两个确定性数值：偏移与排序键。
 // 用哈希而不是 math/rand：进程重启、多实例、单测都必须得到同一份计划，
 // 否则重启会重抽时点、把「尚未签到」的号再打一遍上游。
-func checkinKey(uid string, day time.Time, hour int) (off, ord uint64) {
+// 前缀区分任务：签到与保活即使同一小时触发也不该得到同一洗牌顺序。
+func spreadKey(prefix, uid string, day time.Time, hour int) (off, ord uint64) {
 	h := sha256.New()
-	h.Write([]byte("wb2api/checkin-spread"))
+	h.Write([]byte(prefix))
 	h.Write([]byte{0})
 	h.Write([]byte(uid))
 	h.Write([]byte{0})
@@ -76,6 +77,11 @@ func checkinKey(uid string, day time.Time, hour int) (off, ord uint64) {
 	h.Write([]byte(strconv.Itoa(hour)))
 	sum := h.Sum(nil)
 	return binary.BigEndian.Uint64(sum[:8]), binary.BigEndian.Uint64(sum[8:16])
+}
+
+// checkinKey 签到窗口的 (偏移, 排序键)。
+func checkinKey(uid string, day time.Time, hour int) (off, ord uint64) {
+	return spreadKey("wb2api/checkin-spread", uid, day, hour)
 }
 
 // checkinSpread 当前窗口分散时长（热配置读，Reconfigure 后下一窗口生效）。

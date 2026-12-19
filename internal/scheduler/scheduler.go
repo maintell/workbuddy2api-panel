@@ -4,7 +4,6 @@ package scheduler
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -33,11 +32,15 @@ type Config struct {
 	// config 的 schedule.checkin_catchup_minutes（30）折算；启用后启动补一轮、
 	// 每 interval 扫一次未签号，23 点最后一班车。
 	CheckinCatchup time.Duration
-	TravelHours    []int // 默认 [9,21]：一趟派出 + 一趟领奖闭环
-	ActivityHours  []int // 默认 [10]
-	KeepaliveHours []int // 默认 [22]
-	BlackcatHours  []int // 默认 [23]：夜猫子（23:00–08:00 计数窗口）
-	GrowthHours    []int // 默认 [1]：成长任务队列（Sequential 族每日零点解锁一环，
+	// KeepaliveSpread 保活窗口分散时长：窗口内每号按确定性偏移错峰刷新，瞬时
+	// 失败在窗口内重试（见 keepalive_window.go）。0 = 不分散。默认由 config 的
+	// schedule.keepalive_spread_minutes（60）折算。
+	KeepaliveSpread time.Duration
+	TravelHours     []int // 默认 [9,21]：一趟派出 + 一趟领奖闭环
+	ActivityHours   []int // 默认 [10]
+	KeepaliveHours  []int // 默认 [22]
+	BlackcatHours   []int // 默认 [23]：夜猫子（23:00–08:00 计数窗口）
+	GrowthHours     []int // 默认 [1]：成长任务队列（Sequential 族每日零点解锁一环，
 	// 01:00 自动扫描+执行；避开零点整防解锁竞态）
 
 	// ExpiringSoonWindow 快过期积分窗口：签到/余额刷新查余额时，把到期时间
@@ -115,6 +118,11 @@ type Scheduler struct {
 	checkinWg sync.WaitGroup
 	// checkinCatchupWg 跟踪补签循环 goroutine（测试据此确认退出）。
 	checkinCatchupWg sync.WaitGroup
+
+	// keepaliveRun 保活窗口单飞：同一时刻只允许一个窗口在跑（重叠窗口跳过）。
+	keepaliveRun sync.Mutex
+	// keepaliveWg 跟踪保活窗口 goroutine（测试据此确认退出）。
+	keepaliveWg sync.WaitGroup
 
 	// checkinHours 实际执行的签到时点 = 用户配置 ∪ 覆盖补齐（见 checkin_coverage.go）。
 	// 与 cfg.CheckinHours 分开保存的原因：面板要回显用户填的值，调度要跑补齐后的
@@ -461,9 +469,10 @@ func (s *Scheduler) Run(ctx context.Context) {
 // runBatch 并行派发一批任务（同一唤醒时刻的多类任务），等全部完成返回。
 // ctx 取消时由各任务内部的可取消等待快速收尾。
 //
-// 签到是例外：它在窗口内要错峰到数小时（checkin_window.go），若进 wg，主循环
-// 会等窗口跑完才去算下一个时点，同日的活跃/保活整点会被整个拖过去（错过即不补）。
-// 因此签到单独起 goroutine，由 checkinRun 单飞与 checkinWg 收尾。
+// 签到与保活是例外：它们在窗口内要错峰到数十分钟甚至数小时（checkin_window.go /
+// keepalive_window.go），若进 wg，主循环会等窗口跑完才去算下一个时点，同日的
+// 活跃/保活/夜猫子整点会被整个拖过去（错过即不补）。因此两者单独起 goroutine，
+// 窗口 runner 内部各自 TryLock 单飞。
 func (s *Scheduler) runBatch(ctx context.Context, planned time.Time, kinds []taskKind) {
 	var wg sync.WaitGroup
 	for _, k := range kinds {
@@ -475,6 +484,14 @@ func (s *Scheduler) runBatch(ctx context.Context, planned time.Time, kinds []tas
 			}()
 			continue
 		}
+		if k == taskKeepalive {
+			s.keepaliveWg.Add(1)
+			go func() {
+				defer s.keepaliveWg.Done()
+				s.runKeepaliveWindow(ctx, planned)
+			}()
+			continue
+		}
 		wg.Add(1)
 		go func(k taskKind) {
 			defer wg.Done()
@@ -483,8 +500,6 @@ func (s *Scheduler) runBatch(ctx context.Context, planned time.Time, kinds []tas
 				s.RunTravelNow()
 			case taskActivity:
 				s.runActivity(ctx)
-			case taskKeepalive:
-				s.RunKeepaliveNow()
 			case taskBlackcat:
 				s.RunBlackcatNow()
 			case taskGrowth:
@@ -625,9 +640,13 @@ func (s *Scheduler) checkActivityStreak(a *auth.Auth) bool {
 // 禁用账号默认跳过；若 schedule.include_disabled_in_tasks 打开，禁用号也会续期 token
 // （这是轮换用法下把闲置号保持可用的关键），但**不再对已禁用的号重复计数 12153**——
 // 它已经是终态，再计一次只会打出一行「— 禁用」的误导日志。
+//
 // 12153 禁用走 Pool.NoteSessionDead 的**连续计数**语义：一次刷新失败不再立即杀号，
 // 连续 sessionDeadThreshold 次（3 次）才禁用（P0-1：13 个 disabled 号全是历史误判）。
 // 刷新成功 → ClearSessionDead 清计数（错误判定的账号有复活路径）。
+//
+// 这是面板「全部保活」的手动入口，保持「立即、全量」语义；定时排程走
+// runKeepaliveWindow（窗口错峰 + 瞬时失败重试），两者共用 keepaliveOne。
 func (s *Scheduler) RunKeepaliveNow() {
 	includeDisabled := s.includeDisabledInTasks()
 	for _, st := range s.cfg.Pool.List() {
@@ -638,19 +657,8 @@ func (s *Scheduler) RunKeepaliveNow() {
 		if a == nil || a.RefreshTokenValue() == "" {
 			continue
 		}
-		if err := s.cfg.Upstream.RefreshToken(a); err != nil {
+		if err := s.keepaliveOne(st); err != nil {
 			log.Printf("keepalive %s: %v", logfmt.Label(st.UID, st.Nickname), err)
-			var ue *upstream.Error
-			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && !st.Disabled {
-				if s.cfg.Pool.NoteSessionDead(st.UID) {
-					log.Printf("keepalive %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(st.UID, st.Nickname), pool.SessionDeadThreshold())
-				}
-			}
-			continue
-		}
-		s.cfg.Pool.ClearSessionDead(st.UID) // 刷新成功清误判计数，失败不该累计
-		if err := a.SaveAtomic(); err != nil {
-			log.Printf("keepalive %s save: %v", logfmt.Label(st.UID, st.Nickname), err)
 		}
 	}
 }
