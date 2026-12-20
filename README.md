@@ -70,7 +70,7 @@ WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾
 | 🔄 **多账号池** | 快过期积分加权 + 成本分层 + 加权随机选号，Top-5 候选 + 防惊群 |
 | 🛡️ **熔断与冷却** | 429 软冷却 600s 起指数退避（封顶 `soft_rate_max`）、404 固定 60s 短冷却、402 硬冷却至次日 04:00、连续失败熔断、在途租约限流 |
 | 🧲 **会话粘性** | 同一会话（`conversation_id`）尽量绑定同一账号，TTL 滚动续期，失败自动解绑，可镜像 Redis 防重启丢失 |
-| ⏰ **定时任务** | 签到（02/10/20/23 点起窗口内错峰，**覆盖保证**：前/后十二小时各 2 轮、最后六小时 2 轮复核，末尾自动跑**连登管家**：兑换已解锁档位 + 抽完抽奖次数）+ 活跃上报（10 点，点亮连登 / 解锁领养 + streak 自检）+ 猫猫旅行（09/21 点，独立排程）+ token 保活（22 点起窗口内错峰 + 瞬时失败重试），四类独立开关 |
+| ⏰ **定时任务** | 签到（02/10/20/23 点起窗口内错峰，**覆盖保证**：前/后十二小时各 2 轮、最后六小时 2 轮复核，末尾自动跑**连登管家**：兑换已解锁档位 + 抽完抽奖次数）+ 活跃上报（10 点，点亮连登 / 解锁领养 + streak 自检）+ 猫猫旅行（09/21 点，独立排程）+ token 保活（02/10/16/20 四轮 + 23 点最后一小时检查；窗口内错峰且相邻 >1 分钟 + 瞬时失败重试），四类独立开关 |
 | ⚡ **流式 + 非流式** | 出站强制 `stream:true`；SSE 帧按规范白名单重建；非流式由本地聚合为单响应 |
 | 🧠 **推理模型兼容** | DeepSeek 思维链注入（`thinking.type=enabled` + 默认档）、`reasoning_content` 多轮回填、effort 档位自动降级 |
 | 🔍 **联网搜索** | `POST /v1/search/messages` 把上游 `/agenttool/v1/search` 包成 Anthropic Messages 兼容形态（DSH 等客户端的搜索 provider 零改动接入）；复用账号池选号 / 在途租约 / token 刷新 / 错误冷却，出站请求头对齐官方客户端 |
@@ -238,7 +238,7 @@ flowchart LR
         H --> S
         P["账号池\n快过期加权 · 成本分层 · 熔断 · 冷却 · 租约"] --> U
         S["会话粘性路由"] -.绑定镜像.-> REDIS
-        T["定时调度\n签到 02/10/20/23 · 旅行 09/21 · 活跃 10 · 保活 22"] --> P
+        T["定时调度\n签到 02/10/20/23 · 旅行 09/21 · 活跃 10 · 保活 02/10/16/20/23"] --> P
         U["上游 Client\nChatHTTP 流式 · 短 RPC"]
     end
 
@@ -418,8 +418,8 @@ curl -s http://localhost:7863/v1/search/messages \
 | `schedule.checkin_catchup_minutes` | `30` | 兜底扫描间隔（分钟）；`0` = 未配置回落 30，关闭请用 `checkin_catchup_enabled=false` |
 | `schedule.travel_hours` | `[9, 21]` | 每日本地时区整点推进猫猫旅行状态机（领养 / 派出 / 领奖） |
 | `schedule.activity_hours` | `[10]` | 每日本地时区整点对话活跃上报（点亮连登 + 解锁 `first_buddy`） |
-| `schedule.keepalive_hours` | `[22]` | 每日本地时区整点刷新 token 保活 |
-| `schedule.keepalive_spread_minutes` | `60` | 保活窗口内错峰分钟数：每号按 `(uid, 日期, 窗口)` 哈希偏移，顺序不跟 UID 序；`0` = 不分散。窗口内 429/5xx/网络错误自动退避重试（2 次，3m/12m，可被 `Retry-After` 拉长） |
+| `schedule.keepalive_hours` | `[2, 10, 16, 20, 23]` | 每日本地时区整点刷新 token 保活。**覆盖保证**：每日至少 4 次保活 + 最后一小时（23 点）追加一次检查轮；配置达不到时按锚点补齐实际执行时点（面板 `GET /panel/api/config` 的 `keepalive_effective_hours` 回显真正会跑的时点，配置本身保持用户填的值） |
+| `schedule.keepalive_spread_minutes` | `60` | 保活窗口内错峰分钟数：`0` = 不分散；开启时**必须大于 1 分钟（2-720，1 非法）**，且窗口内相邻两号的实际间隔恒 >1 分钟（账号过密时自动撑开跨度）。窗口内 429/5xx/网络错误自动退避重试（2 次，3m/12m，可被 `Retry-After` 拉长） |
 | `schedule.blackcat_hours` | `[23]` | 每日本地时区整点夜猫子补足（23:00–08:00 计数窗口） |
 | `schedule.checkin_enabled` | `true` | 签到总开关；`false` 真正关闭 |
 | `schedule.travel_enabled` | `true` | 猫猫旅行总开关（独立于签到） |
@@ -607,7 +607,7 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 | 签到 | `schedule.checkin_enabled` | `checkin_hours` `[2, 10, 20, 23]` 整点起 | 窗口内每号按确定性偏移错峰签到（`checkin_spread_minutes`，默认 120）+ 余额查询解冻；**普通轮跳过已签号**、**最后六小时的前两轮做复核**（已签号也向上游确认一次）；成功后按号跑**连登管家**；另有**每日兜底**（见下） |
 | 活跃上报 | `schedule.activity_enabled` | `activity_hours` `[10]` 整点 | 对话活跃上报（`chat_request_send` 事件，必须含 `userId`）；点亮连登 + 解锁 `first_buddy`；每号每天 1 次 |
 | 猫猫旅行 | `schedule.travel_enabled` | `travel_hours` `[9, 21]` 整点 | 独立排程：无猫领养 / `idle` 派出 / `arrived` 领奖 |
-| 保活 | `schedule.keepalive_enabled` | `keepalive_hours` `[22]` 整点起 | 窗口内每号按确定性偏移错峰刷新 token（`keepalive_spread_minutes`，默认 60）；瞬时失败（429 / 5xx / 网络）窗口内按退避重试，12153 等终态错误不重试；session 失效**连续 3 次**才自动禁用 |
+| 保活 | `schedule.keepalive_enabled` | `keepalive_hours` `[2, 10, 16, 20, 23]` 整点起 | **覆盖保证**：每日至少 4 次保活 + 最后一小时（23 点）检查轮；窗口内每号按确定性偏移错峰刷新（`keepalive_spread_minutes`，默认 60，相邻时间间隔 >1 分钟）；瞬时失败（429 / 5xx / 网络）窗口内按退避重试，12153 等终态错误不重试；session 失效**连续 3 次**才自动禁用 |
 | 夜猫子 | `schedule.blackcat_enabled` | `blackcat_hours` `[23]` 整点 | **先查任务进度再决定**：`black_cat` 未达标才在 23:00–08:00 计数窗口内补足 glm-5.2 短对话（每天 1 次累计 3 天，漏跑次日窗口自动补） |
 
 #### 签到窗口错峰（`schedule.checkin_spread_minutes`）
@@ -626,13 +626,21 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 
 原实现 `RunKeepaliveNow` 在整点把池内账号按 UID 序在同一秒内逐个打 `/v2/plugin/auth/token/refresh`，上游按 IP 限流直接回 429，且保活一天只有这一轮、失败不重试——线上（2026-12，17 号池）每天约 4–8 个账号续不上，access token 约 28 天到期后账号直接失效；连续多天 429 的号此后还会撞 `refresh token revoked`（12153，需重新登录）。
 
-- **偏移**：每号在窗口内的偏移由 `(uid, 日期, 窗口小时)` 哈希派生——同一窗口重启不重抽，跨天必变；
-- **顺序与节流**：按偏移排序，同时刻哈希破平局（不跟 UID 序）；账号间随机 2–9 秒，任一时刻只有一个 refresh 在途；
+- **偏移与顺序**：每号在窗口内的位置由 `(uid, 日期, 窗口小时)` 哈希派生——同一窗口重启不重抽，跨天必变；顺序不跟 UID 序；
+- **相邻间隔 >1 分钟**：窗口内按「等距骨架 + 每格内哈希抖动」排时点，任意相邻两号间隔恒 >1 分钟（61s）；账号数装不下时（n×61s > 配置窗口）自动把实际跨度撑到 n×61s，而不是把间隔压回 1 分钟内；账号间另有 2–9 秒节流，任一时刻只有一个 refresh 在途；
 - **瞬时失败自动重试**：429（`ErrSoftRate`）/ 5xx / 上游满载 / 网络层错误按 3m → 12m 退避在窗口内重排重试（最多 2 次；上游给了 `Retry-After` 且更长时照它等）；`*upstream.Error` 的 `Retry-After` 现在由 `doJSON` 统一解析；
 - **终态错误不重试**：12153（`ErrSessionDead`）等只记一次连续计数，窗口内不重试——否则一次窗口就会凑满 3 次阈值把账号误杀；
 - **不阻塞主循环**：保活窗口与签到窗口同口径，跑在独立 goroutine（`runBatch` 不等待），同日其它整点照常触发。
 
 `0` = 不分散（整点起按节流逐个刷新，仍有瞬时失败重试），保持旧行为。手动「全部保活」按钮仍为立即全量刷新（`RunKeepaliveNow`，与窗口共用单号刷新逻辑）。
+
+#### 保活覆盖保证（`schedule.keepalive_hours`）
+
+保活轮次有两条硬要求：**每日至少 4 次保活动作**，以及**每天最后一小时（23:00–23:59）追加一次检查轮**（全量刷新 + 状态确认，兜住白天各轮失败的账号，避免带着过期 token 跨天）。
+
+- 配置达不到时按锚点补齐实际执行时点（默认锚点 `2/10/16/20`，并保证包含 `23`）——用户配置本身不改写，面板 `GET /panel/api/config` 的 `keepalive_effective_hours` 回显真正会跑的时点，启动日志也会打印「配置 X 未达标，已补齐 Y」。
+- 默认 `[2, 10, 16, 20, 23]`：四轮保活 + 23 点最后一小时检查，本身即达标，不需要补齐。
+- 23 点的窗口日志标记为 `keepalive 检查轮 23:00`，其余为 `keepalive 窗口`。
 
 #### 覆盖保证（`schedule.checkin_hours`）
 

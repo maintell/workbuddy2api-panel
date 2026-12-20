@@ -284,3 +284,55 @@ func TestRunBatchDoesNotWaitForKeepaliveWindow(t *testing.T) {
 	cancel()
 	s.keepaliveWg.Wait()
 }
+
+// TestKeepaliveWindowPlanSpacingOverOneMinute 同一窗口内相邻两号的计划时点间隔
+// 必须大于 1 分钟（「错峰要大于一分钟」），且仍落在配置窗口内。
+func TestKeepaliveWindowPlanSpacingOverOneMinute(t *testing.T) {
+	uids := []string{"u01", "u02", "u03", "u04", "u05", "u06", "u07", "u08"}
+	p := pool.New("")
+	for _, uid := range uids {
+		addKeepaliveAuth(p, uid)
+	}
+	s := New(Config{Pool: p})
+	s.SetKeepaliveSpread(60 * time.Minute)
+	start := time.Date(2026, 12, 20, 22, 0, 0, 0, time.Local)
+
+	plan := s.keepaliveWindowPlan(start)
+	if len(plan) != 8 {
+		t.Fatalf("plan len=%d want 8", len(plan))
+	}
+	for i := 1; i < len(plan); i++ {
+		if gap := plan[i].at.Sub(plan[i-1].at); gap <= time.Minute {
+			t.Fatalf("相邻间隔 %v 不大于 1 分钟（第 %d/%d 个：%v → %v）",
+				gap, i, i+1, plan[i-1].at.Format("15:04:05"), plan[i].at.Format("15:04:05"))
+		}
+	}
+	if last := plan[len(plan)-1].at; last.After(start.Add(60 * time.Minute)) {
+		t.Fatalf("最晚 %v 超出 60 分钟窗口", last.Format("15:04:05"))
+	}
+}
+
+// TestKeepaliveWindowPlanSpacingExtendsTinySpread 配置窗口装不下「每号 >1 分钟」时
+// 自动把实际跨度撑开（宁可超过配置窗口，也不允许相邻间隔回落到 1 分钟内）。
+func TestKeepaliveWindowPlanSpacingExtendsTinySpread(t *testing.T) {
+	p := pool.New("")
+	for _, uid := range []string{"u01", "u02", "u03", "u04", "u05"} {
+		addKeepaliveAuth(p, uid)
+	}
+	s := New(Config{Pool: p})
+	s.SetKeepaliveSpread(2 * time.Minute) // 5 号 × 61s = 5m5s > 2m
+	start := time.Date(2026, 12, 20, 22, 0, 0, 0, time.Local)
+
+	plan := s.keepaliveWindowPlan(start)
+	if len(plan) != 5 {
+		t.Fatalf("plan len=%d want 5", len(plan))
+	}
+	for i := 1; i < len(plan); i++ {
+		if gap := plan[i].at.Sub(plan[i-1].at); gap <= time.Minute {
+			t.Fatalf("相邻间隔 %v 不大于 1 分钟（第 %d/%d 个）", gap, i, i+1)
+		}
+	}
+	if span := plan[len(plan)-1].at.Sub(start); span > 5*time.Minute+5*time.Second {
+		t.Fatalf("跨度 %v 超出自适应上限（5×61s）", span)
+	}
+}

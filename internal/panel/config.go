@@ -33,6 +33,10 @@ func (p *Panel) getConfig(w http.ResponseWriter, r *http.Request) {
 	// 免得对着配置以为只签两次、实际跑了四轮。
 	if p.cfg.Scheduler != nil {
 		resp["checkin_effective_hours"] = p.cfg.Scheduler.EffectiveCheckinHours()
+		// keepalive_effective_hours 同款：schedule.keepalive_hours 不足「每日至少 4 次
+		// + 最后一小时 23 点检查」时被补齐（见 scheduler/keepalive_coverage.go），
+		// 这里回显真正会跑的时点。
+		resp["keepalive_effective_hours"] = p.cfg.Scheduler.EffectiveKeepaliveHours()
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

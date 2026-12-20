@@ -32,7 +32,7 @@ import (
 )
 
 // appVersion 网关版本（fork 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.15.16-panel"
+const appVersion = "1.15.17-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -248,10 +248,11 @@ func main() {
 	if !cfg.Schedule.KeepaliveEnabled {
 		log.Printf("token 保活已禁用（schedule.keepalive_enabled=false）")
 	} else if cfg.Schedule.KeepaliveSpreadMinutes > 0 {
-		log.Printf("token 保活已启用：%v 点起窗口内错峰 %d 分钟（每号确定性偏移，瞬时失败自动重试）",
-			cfg.Schedule.KeepaliveHours, cfg.Schedule.KeepaliveSpreadMinutes)
+		log.Printf("token 保活已启用：配置 %v 点、实际执行 %v 点（每日至少 4 次保活 + 最后 23 点检查轮），窗口内错峰 %d 分钟（相邻 >1 分钟、每号确定性偏移、瞬时失败自动重试）",
+			cfg.Schedule.KeepaliveHours, sch.EffectiveKeepaliveHours(), cfg.Schedule.KeepaliveSpreadMinutes)
 	} else {
-		log.Printf("token 保活已启用：%v 点（未开启错峰）", cfg.Schedule.KeepaliveHours)
+		log.Printf("token 保活已启用：配置 %v 点、实际执行 %v 点（未开启错峰）",
+			cfg.Schedule.KeepaliveHours, sch.EffectiveKeepaliveHours())
 	}
 	switch {
 	case !cfg.Schedule.BlackcatEnabled:

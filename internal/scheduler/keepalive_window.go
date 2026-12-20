@@ -115,13 +115,28 @@ func keepaliveRetryable(err error) bool {
 // keepaliveWindowPlan 计算某保活窗口的账号计划（按计划时点升序）。
 // 门控与 RunKeepaliveNow 一致：禁用号（除非 include_disabled_in_tasks）、
 // 无 refresh token 的跳号。
+//
+// 错峰规则（2026-12-20 业务要求「错峰要大于一分钟」）：
+//   - 顺序由哈希决定（不跟 UID 序）；
+//   - 相邻两个账号的计划时点间隔 > 1 分钟（keepaliveMinSlotGap = 61s），
+//     用「等距骨架 + 每格内哈希抖动」保证——抖动上限 = 步长 − 61s，所以任意
+//     相邻间隔 ≥ 61s；
+//   - 账号数装不下时（n × 61s > 配置窗口）自动把实际跨度撑到 n × 61s，
+//     而不是把间隔压回 1 分钟内；
+//   - 0 = 不分散（全部落在窗口起点，顺序仍由哈希决定）。
 func (s *Scheduler) keepaliveWindowPlan(start time.Time) []keepaliveSlot {
 	if s.cfg.Pool == nil {
 		return nil
 	}
 	spread := s.keepaliveSpread()
 	includeDisabled := s.includeDisabledInTasks()
-	var out []keepaliveSlot
+	type cand struct {
+		uid  string
+		nick string
+		off  uint64
+		ord  uint64
+	}
+	var cands []cand
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled && !includeDisabled {
 			continue
@@ -130,22 +145,37 @@ func (s *Scheduler) keepaliveWindowPlan(start time.Time) []keepaliveSlot {
 		if a == nil || a.RefreshTokenValue() == "" {
 			continue
 		}
-		sl := keepaliveSlot{uid: st.UID, nick: st.Nickname}
 		off, ord := keepaliveKey(st.UID, start, start.Hour())
-		sl.order = ord
-		if spread > 0 {
-			sl.at = start.Add(time.Duration(off % uint64(spread)))
-		} else {
-			sl.at = start
-		}
-		out = append(out, sl)
+		cands = append(cands, cand{uid: st.UID, nick: st.Nickname, off: off, ord: ord})
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if !out[i].at.Equal(out[j].at) {
-			return out[i].at.Before(out[j].at)
+	if len(cands) == 0 {
+		return nil
+	}
+	// 顺序：哈希序（每天每窗口不同），不是 UID 序。
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].ord < cands[j].ord })
+
+	out := make([]keepaliveSlot, len(cands))
+	if spread <= 0 {
+		for i, c := range cands {
+			out[i] = keepaliveSlot{uid: c.uid, nick: c.nick, at: start, order: c.ord}
 		}
-		return out[i].order < out[j].order
-	})
+		return out
+	}
+
+	n := len(cands)
+	span := spread
+	if need := time.Duration(n) * keepaliveMinSlotGap; span < need {
+		span = need // 账号太密：撑开实际跨度，保证每号间隔仍 > 1 分钟
+	}
+	step := span / time.Duration(n)
+	jitterSpan := step - keepaliveMinSlotGap // ≥ 0，因为 span ≥ n×keepaliveMinSlotGap
+	for i, c := range cands {
+		offset := time.Duration(i) * step
+		if jitterSpan > 0 {
+			offset += time.Duration(c.off % uint64(jitterSpan))
+		}
+		out[i] = keepaliveSlot{uid: c.uid, nick: c.nick, at: start.Add(offset), order: c.ord}
+	}
 	return out
 }
 
@@ -165,8 +195,12 @@ func (s *Scheduler) runKeepaliveWindow(ctx context.Context, start time.Time) {
 	if len(queue) == 0 {
 		return
 	}
-	log.Printf("keepalive 窗口 %s: %d 个账号错峰刷新，最晚 %s",
-		start.Format("15:04"), len(queue), queue[len(queue)-1].at.Format("15:04"))
+	tag := "keepalive 窗口"
+	if s.isKeepaliveCheckHour(start.Hour()) {
+		tag = "keepalive 检查轮" // 每天最后一小时（23 点）的追加检查
+	}
+	log.Printf("%s %s: %d 个账号错峰刷新，最晚 %s",
+		tag, start.Format("15:04"), len(queue), queue[len(queue)-1].at.Format("15:04"))
 
 	var last time.Time
 	for len(queue) > 0 {

@@ -290,11 +290,11 @@ func TestNextWakeTravelIndependent(t *testing.T) {
 // TestNextWakeActivityIndependent 活跃上报有独立时点。
 func TestNextWakeActivityIndependent(t *testing.T) {
 	s := New(Config{
-		// 时点已满足覆盖要求，避免补时点把 10:00 也变成签到轮。
+		// 时点已满足覆盖要求，避免补时点把 10:00 也变成签到/保活轮。
 		CheckinHours:   []int{2, 9, 20, 23},
 		TravelHours:    []int{9},
 		ActivityHours:  []int{10},
-		KeepaliveHours: []int{22},
+		KeepaliveHours: []int{2, 16, 20, 23},
 	})
 	at, kinds := s.nextWake(time.Date(2026, 9, 11, 9, 30, 0, 0, time.Local))
 	if want := time.Date(2026, 9, 11, 10, 0, 0, 0, time.Local); !at.Equal(want) {
@@ -332,7 +332,9 @@ func TestNextWakeActivityDisabled(t *testing.T) {
 		CheckinHours:     []int{2, 9, 20, 23},
 		ActivityHours:    []int{10},
 		ActivityDisabled: true,
-		KeepaliveHours:   []int{22},
+		// 保活禁用：否则覆盖保证补齐的保活时点会先于 20:00 触发，干扰本用例断言。
+		KeepaliveDisabled: true,
+		KeepaliveHours:    []int{22},
 	})
 	at, kinds := s.nextWake(time.Date(2026, 9, 11, 9, 30, 0, 0, time.Local))
 	if want := time.Date(2026, 9, 11, 20, 0, 0, 0, time.Local); !at.Equal(want) {

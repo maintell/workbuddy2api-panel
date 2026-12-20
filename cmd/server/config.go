@@ -72,7 +72,7 @@ type Config struct {
 		CheckinHours   []int `json:"checkin_hours"`   // [2,10,20,23]
 		TravelHours    []int `json:"travel_hours"`    // [9,21]
 		ActivityHours  []int `json:"activity_hours"`  // [10]
-		KeepaliveHours []int `json:"keepalive_hours"` // [22]
+		KeepaliveHours []int `json:"keepalive_hours"` // [2,10,16,20,23]：每日至少 4 次保活 + 23 点最后一小时检查（覆盖保证见 scheduler/keepalive_coverage.go）
 		BlackcatHours  []int `json:"blackcat_hours"`  // [23] 夜猫子窗口（23:00–08:00 计数）
 		GrowthHours    []int `json:"growth_hours"`    // [1] 成长任务队列（Sequential 族每日零点解锁，01:00 自动扫描执行）
 		// CheckinSpreadMinutes 签到窗口分散分钟数：窗口内每个账号按 (uid, 日期,
@@ -326,7 +326,7 @@ func Default() *Config {
 	c.Schedule.CheckinCatchupMinutes = 30
 	c.Schedule.TravelHours = []int{9, 21}
 	c.Schedule.ActivityHours = []int{10}
-	c.Schedule.KeepaliveHours = []int{22}
+	c.Schedule.KeepaliveHours = []int{2, 10, 16, 20, 23}
 	c.Schedule.BlackcatHours = []int{23}
 	c.Schedule.GrowthHours = []int{1}
 	// 开关「缺省 true」靠这几行实现：Load 先取 Default() 再 json.Unmarshal 覆盖，
@@ -680,7 +680,7 @@ func (c *Config) normalize() error {
 		c.Schedule.ActivityHours = []int{10}
 	}
 	if len(c.Schedule.KeepaliveHours) == 0 {
-		c.Schedule.KeepaliveHours = []int{22}
+		c.Schedule.KeepaliveHours = []int{2, 10, 16, 20, 23}
 	}
 	if len(c.Schedule.BlackcatHours) == 0 {
 		c.Schedule.BlackcatHours = []int{23}
@@ -820,11 +820,12 @@ func (c *Config) validateCheckinCatchup() error {
 }
 
 // validateKeepaliveSpread 校验保活窗口分散时长。0 = 不分散（保持旧行为）；
-// 负值与超上限快速失败（静默夹取会让面板显示值与真实排程不一致）。
+// 开启错峰时要求**大于 1 分钟**（整数分钟即 ≥2，1 直接拒绝——整一分钟不算「大于」）；
+// 负值与超上限同样快速失败（静默夹取会让面板显示值与真实排程不一致）。
 func (c *Config) validateKeepaliveSpread() error {
 	m := c.Schedule.KeepaliveSpreadMinutes
-	if m < 0 || m > 720 {
-		return fmt.Errorf("schedule.keepalive_spread_minutes: %d 超出范围（0-720 分钟）；0 = 不分散，关闭保活请设 schedule.keepalive_enabled=false", m)
+	if m < 0 || m > 720 || m == 1 {
+		return fmt.Errorf("schedule.keepalive_spread_minutes: %d 不合法；错峰需大于 1 分钟（2-720），0 = 不分散；关闭保活请设 schedule.keepalive_enabled=false", m)
 	}
 	return nil
 }

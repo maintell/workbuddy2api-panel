@@ -130,6 +130,12 @@ type Scheduler struct {
 	// 由 schedMu 保护（Reconfigure 写、nextWake/checkinPlan 读）。
 	checkinHours []int
 
+	// keepaliveHours 实际执行的保活时点 = 用户配置 ∪ 覆盖补齐（见
+	// keepalive_coverage.go：每日至少 4 轮 + 最后一小时 23 点检查）。
+	// 与 cfg.KeepaliveHours 分开保存同 checkinHours（面板回显原值、调度跑补齐值）。
+	// 由 schedMu 保护（Reconfigure 写、nextWake/keepaliveWindowPlan 读）。
+	keepaliveHours []int
+
 	// verifyMu 保护下面的当日复核轮计数。
 	verifyMu sync.Mutex
 	// verifyDay 复核计数的归属日（"2006-01-02"，跨零点自然重置）。
@@ -151,7 +157,7 @@ func New(cfg Config) *Scheduler {
 		cfg.ActivityHours = []int{10}
 	}
 	if len(cfg.KeepaliveHours) == 0 {
-		cfg.KeepaliveHours = []int{22}
+		cfg.KeepaliveHours = append([]int(nil), defaultKeepaliveHours...)
 	}
 	if len(cfg.BlackcatHours) == 0 {
 		cfg.BlackcatHours = []int{23}
@@ -165,6 +171,7 @@ func New(cfg Config) *Scheduler {
 		rearmCatchup:  make(chan struct{}, 1),
 	}
 	s.refreshCheckinHoursLocked()
+	s.refreshKeepaliveHoursLocked()
 	return s
 }
 
@@ -176,6 +183,17 @@ func (s *Scheduler) refreshCheckinHoursLocked() {
 	if len(added) > 0 {
 		log.Printf("签到排程: 要求前十二小时 %d 次、后十二小时 %d 次、最后六小时 %d 次复核；配置 %v 未达标，已补齐 %v（实际执行 %v）",
 			checkinFirstHalfNeed, checkinLastHalfNeed, checkinLastSixNeed, s.cfg.CheckinHours, added, eff)
+	}
+}
+
+// refreshKeepaliveHoursLocked 重算实际执行的保活时点（New 构造期 / Reconfigure
+// 持 schedMu 调用）。配置未达标时按锚点补齐并记一行日志。
+func (s *Scheduler) refreshKeepaliveHoursLocked() {
+	eff, added := EnsureKeepaliveCoverage(s.cfg.KeepaliveHours)
+	s.keepaliveHours = eff
+	if len(added) > 0 {
+		log.Printf("保活排程: 要求每日至少 %d 次保活、最后一小时（%02d 点）追加检查；配置 %v 未达标，已补齐 %v（实际执行 %v）",
+			keepaliveMinRoundsPerDay, keepaliveCheckHour, s.cfg.KeepaliveHours, added, eff)
 	}
 }
 
@@ -244,6 +262,8 @@ func (s *Scheduler) Reconfigure(checkinHours, travelHours, activityHours, keepal
 	}
 	if len(keepaliveHours) > 0 {
 		s.cfg.KeepaliveHours = keepaliveHours
+		// 覆盖保证：每日至少 4 次 + 最后一小时检查；用户配置本身保持原样。
+		s.refreshKeepaliveHoursLocked()
 	}
 	if len(blackcatHours) > 0 {
 		s.cfg.BlackcatHours = blackcatHours
@@ -303,10 +323,11 @@ const (
 // 排程参数在 schedMu 下快照，与 Reconfigure 的并发写隔离。
 func (s *Scheduler) nextWake(now time.Time) (time.Time, []taskKind) {
 	s.schedMu.Lock()
-	// 签到用补齐后的实际时点（s.checkinHours），不是用户配置的 cfg.CheckinHours——
-	// 覆盖保证要求的轮次若不补进排程，就永远是纸面条款。
+	// 签到/保活用补齐后的实际时点（s.checkinHours / s.keepaliveHours），不是用户
+	// 配置原值——覆盖保证要求的轮次若不补进排程，就永远是纸面条款。
 	checkinHours := append([]int(nil), s.checkinHours...)
-	keepaliveHours, blackcatHours := s.cfg.KeepaliveHours, s.cfg.BlackcatHours
+	keepaliveHours := append([]int(nil), s.keepaliveHours...)
+	blackcatHours := s.cfg.BlackcatHours
 	travelHours, activityHours := s.cfg.TravelHours, s.cfg.ActivityHours
 	checkinOff, keepaliveOff, blackcatOff := s.cfg.CheckinDisabled, s.cfg.KeepaliveDisabled, s.cfg.BlackcatDisabled
 	growthHours, growthOff := s.cfg.GrowthHours, s.cfg.GrowthDisabled

@@ -436,8 +436,10 @@ func TestScheduleExplicitDisable(t *testing.T) {
 		c.Schedule.CheckinHours[1] != 10 || c.Schedule.CheckinHours[2] != 20 || c.Schedule.CheckinHours[3] != 23 {
 		t.Errorf("checkin_hours=%v want default [2 10 20 23] even when disabled", c.Schedule.CheckinHours)
 	}
-	if len(c.Schedule.KeepaliveHours) != 1 || c.Schedule.KeepaliveHours[0] != 22 {
-		t.Errorf("keepalive_hours=%v want default [22] even when disabled", c.Schedule.KeepaliveHours)
+	if len(c.Schedule.KeepaliveHours) != 5 || c.Schedule.KeepaliveHours[0] != 2 ||
+		c.Schedule.KeepaliveHours[1] != 10 || c.Schedule.KeepaliveHours[2] != 16 ||
+		c.Schedule.KeepaliveHours[3] != 20 || c.Schedule.KeepaliveHours[4] != 23 {
+		t.Errorf("keepalive_hours=%v want default [2 10 16 20 23] even when disabled", c.Schedule.KeepaliveHours)
 	}
 }
 
@@ -543,8 +545,10 @@ func TestScheduleEmptyHoursFallsBackToDefault(t *testing.T) {
 				c.Schedule.CheckinHours[1] != 10 || c.Schedule.CheckinHours[2] != 20 || c.Schedule.CheckinHours[3] != 23 {
 				t.Errorf("checkin_hours=%v want default [2 10 20 23]", c.Schedule.CheckinHours)
 			}
-			if len(c.Schedule.KeepaliveHours) != 1 || c.Schedule.KeepaliveHours[0] != 22 {
-				t.Errorf("keepalive_hours=%v want default [22]", c.Schedule.KeepaliveHours)
+			if len(c.Schedule.KeepaliveHours) != 5 || c.Schedule.KeepaliveHours[0] != 2 ||
+				c.Schedule.KeepaliveHours[1] != 10 || c.Schedule.KeepaliveHours[2] != 16 ||
+				c.Schedule.KeepaliveHours[3] != 20 || c.Schedule.KeepaliveHours[4] != 23 {
+				t.Errorf("keepalive_hours=%v want default [2 10 16 20 23]", c.Schedule.KeepaliveHours)
 			}
 			if len(c.Schedule.TravelHours) != 2 || c.Schedule.TravelHours[0] != 9 || c.Schedule.TravelHours[1] != 21 {
 				t.Errorf("travel_hours=%v want default [9 21]", c.Schedule.TravelHours)
@@ -1112,6 +1116,7 @@ func TestScheduleKeepaliveSpreadExplicitZero(t *testing.T) {
 func TestScheduleKeepaliveSpreadInvalid(t *testing.T) {
 	for _, body := range []string{
 		`{"schedule":{"keepalive_spread_minutes":-1}}`,
+		`{"schedule":{"keepalive_spread_minutes":1}}`,
 		`{"schedule":{"keepalive_spread_minutes":721}}`,
 	} {
 		dir := t.TempDir()
