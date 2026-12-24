@@ -1100,6 +1100,12 @@ func adoptNewerTokensFromDisk(a *auth.Auth) bool {
 	if disk.ExpiresAt > 0 {
 		a.ExpiresAt = disk.ExpiresAt
 	}
+	if disk.LastRefreshTime > 0 {
+		a.LastRefreshTime = disk.LastRefreshTime
+	}
+	if disk.RefreshExpiresAt > 0 {
+		a.RefreshExpiresAt = disk.RefreshExpiresAt
+	}
 	return true
 }
 
@@ -1143,10 +1149,11 @@ func (c *Client) refreshTokenOnce(a *auth.Auth) error {
 		return err
 	}
 	var tok struct {
-		AccessToken  string `json:"accessToken"`
-		RefreshToken string `json:"refreshToken"`
-		ExpiresIn    int64  `json:"expiresIn"`
-		Domain       string `json:"domain"`
+		AccessToken      string `json:"accessToken"`
+		RefreshToken     string `json:"refreshToken"`
+		ExpiresIn        int64  `json:"expiresIn"`
+		RefreshExpiresIn int64  `json:"refreshExpiresIn"`
+		Domain           string `json:"domain"`
 	}
 	if err := json.Unmarshal(data, &tok); err != nil || tok.AccessToken == "" {
 		return fmt.Errorf("refresh_failed: no accessToken in response — re-login required")
@@ -1166,6 +1173,7 @@ func (c *Client) refreshTokenOnce(a *auth.Auth) error {
 		// 后写覆盖先写二者等价可用；提前返回避免无意义覆盖与 ExpiresAt 抖动）。
 		return nil
 	}
+	now := time.Now()
 	a.AccessToken = tok.AccessToken
 	if tok.RefreshToken != "" {
 		a.RefreshToken = tok.RefreshToken
@@ -1180,8 +1188,15 @@ func (c *Client) refreshTokenOnce(a *auth.Auth) error {
 	// 照写会把 ExpiresAt 推到荒谬未来 → NeedsRefresh 永假 → token 永不刷新
 	// 反而真过期失效。
 	if tok.ExpiresIn > 0 && time.Duration(tok.ExpiresIn)*time.Second < refreshTokenExpiresInMax {
-		a.ExpiresAt = time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second).Unix()
+		a.ExpiresAt = now.Add(time.Duration(tok.ExpiresIn) * time.Second).Unix()
 	}
+	// refreshExpiresIn 同理（实测 ~30d）：缺失/脏值保留旧值。
+	if tok.RefreshExpiresIn > 0 && time.Duration(tok.RefreshExpiresIn)*time.Second < refreshTokenExpiresInMax {
+		a.RefreshExpiresAt = now.Add(time.Duration(tok.RefreshExpiresIn) * time.Second).Unix()
+	}
+	// lastRefreshTime 是官方客户端排下一次刷新（~24h）的基准；本网关保活据此判断
+	// 是否到期，避免每天多轮无条件轮换 refresh token。
+	a.LastRefreshTime = now.Unix()
 	return nil
 }
 

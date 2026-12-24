@@ -249,15 +249,44 @@ func TestRefreshPreservesExpiryWhenOmitted(t *testing.T) {
 	c := testClient(func(r *http.Request) (*http.Response, error) {
 		return jsonResp(200, `{"code":0,"data":{"accessToken":"newat"}}`), nil
 	})
-	a := &auth.Auth{AccessToken: "at", RefreshToken: "rt", ExpiresAt: 1753600000}
+	a := &auth.Auth{AccessToken: "at", RefreshToken: "rt", ExpiresAt: 1753600000, RefreshExpiresAt: 1756192000}
 	if err := c.RefreshToken(a); err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
 	if a.ExpiresAt != 1753600000 {
 		t.Errorf("expiresAt should be preserved, got %d", a.ExpiresAt)
 	}
+	if a.RefreshExpiresAt != 1756192000 {
+		t.Errorf("refreshExpiresAt should be preserved, got %d", a.RefreshExpiresAt)
+	}
+	if a.LastRefreshTime == 0 {
+		t.Error("lastRefreshTime should be updated on successful refresh")
+	}
 	if a.RefreshToken != "rt" {
 		t.Errorf("refreshToken should be preserved, got %s", a.RefreshToken)
+	}
+}
+
+// TestRefreshTimingFields 刷新成功回写 lastRefreshTime / refreshExpiresAt
+// （对齐官方客户端：refreshExpiresIn 决定 refresh token 到期，lastRefreshTime 排 24h）。
+func TestRefreshTimingFields(t *testing.T) {
+	c := testClient(func(r *http.Request) (*http.Response, error) {
+		return jsonResp(200, `{"code":0,"msg":"ok","data":{"accessToken":"newat","refreshToken":"newrt","expiresIn":2419200,"refreshExpiresIn":2591999}}`), nil
+	})
+	before := time.Now().Unix()
+	a := &auth.Auth{AccessToken: "at", RefreshToken: "oldrt", ExpiresAt: 1}
+	if err := c.RefreshToken(a); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	after := time.Now().Unix()
+	if a.LastRefreshTime < before || a.LastRefreshTime > after {
+		t.Errorf("lastRefreshTime=%d not in [%d,%d]", a.LastRefreshTime, before, after)
+	}
+	if a.RefreshExpiresAt < before+2591999-2 || a.RefreshExpiresAt > after+2591999+2 {
+		t.Errorf("refreshExpiresAt=%d want ~now+2591999", a.RefreshExpiresAt)
+	}
+	if a.ExpiresAt < before+2419200-2 || a.ExpiresAt > after+2419200+2 {
+		t.Errorf("expiresAt=%d want ~now+2419200", a.ExpiresAt)
 	}
 }
 

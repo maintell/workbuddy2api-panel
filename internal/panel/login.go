@@ -178,10 +178,11 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var tok struct {
-		AccessToken  string `json:"accessToken"`
-		RefreshToken string `json:"refreshToken"`
-		ExpiresIn    int64  `json:"expiresIn"`
-		Domain       string `json:"domain"`
+		AccessToken      string `json:"accessToken"`
+		RefreshToken     string `json:"refreshToken"`
+		ExpiresIn        int64  `json:"expiresIn"`
+		RefreshExpiresIn int64  `json:"refreshExpiresIn"`
+		Domain           string `json:"domain"`
 	}
 	if err := json.Unmarshal(tokRaw, &tok); err != nil || tok.AccessToken == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"done": false, "message": "waiting for login"})
@@ -214,15 +215,20 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "mkdir auth dir: "+err.Error())
 		return
 	}
+	now := time.Now()
 	a := &auth.Auth{
-		AccessToken:  tok.AccessToken,
-		RefreshToken: tok.RefreshToken,
-		ExpiresAt:    time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second).Unix(),
-		Domain:       tok.Domain,
-		UID:          acct.UID,
-		EnterpriseID: acct.EnterpriseID,
-		Nickname:     acct.Nickname,
-		FilePath:     filepath.Join(p.cfg.AuthDir, fmt.Sprintf("workbuddy-%s.json", acct.UID)),
+		AccessToken:     tok.AccessToken,
+		RefreshToken:    tok.RefreshToken,
+		ExpiresAt:       now.Add(time.Duration(tok.ExpiresIn) * time.Second).Unix(),
+		LastRefreshTime: now.Unix(), // 刚登录 = 刚完成一次会话签发，官方客户端同样以登录时刻起算 24h
+		Domain:          tok.Domain,
+		UID:             acct.UID,
+		EnterpriseID:    acct.EnterpriseID,
+		Nickname:        acct.Nickname,
+		FilePath:        filepath.Join(p.cfg.AuthDir, fmt.Sprintf("workbuddy-%s.json", acct.UID)),
+	}
+	if tok.RefreshExpiresIn > 0 {
+		a.RefreshExpiresAt = now.Add(time.Duration(tok.RefreshExpiresIn) * time.Second).Unix()
 	}
 	// global 登录：落盘 auth.realm=global（Realm() 按此判域；不写则依赖 domain 后缀回落）。
 	if sess.realm == "global" {

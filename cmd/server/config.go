@@ -72,7 +72,7 @@ type Config struct {
 		CheckinHours   []int `json:"checkin_hours"`   // [2,10,20,23]
 		TravelHours    []int `json:"travel_hours"`    // [9,21]
 		ActivityHours  []int `json:"activity_hours"`  // [10]
-		KeepaliveHours []int `json:"keepalive_hours"` // [2,10,16,20,23]：每日至少 4 次保活 + 23 点最后一小时检查（覆盖保证见 scheduler/keepalive_coverage.go）
+		KeepaliveHours []int `json:"keepalive_hours"` // [2,10,16,20,23]：每日至少 4 个保活检查窗口 + 23 点复核（覆盖保证见 scheduler/keepalive_coverage.go；每号约 24h 才真正续期一次）
 		BlackcatHours  []int `json:"blackcat_hours"`  // [23] 夜猫子窗口（23:00–08:00 计数）
 		GrowthHours    []int `json:"growth_hours"`    // [1] 成长任务队列（Sequential 族每日零点解锁，01:00 自动扫描执行）
 		// CheckinSpreadMinutes 签到窗口分散分钟数：窗口内每个账号按 (uid, 日期,

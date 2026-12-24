@@ -192,7 +192,7 @@ func (s *Scheduler) refreshKeepaliveHoursLocked() {
 	eff, added := EnsureKeepaliveCoverage(s.cfg.KeepaliveHours)
 	s.keepaliveHours = eff
 	if len(added) > 0 {
-		log.Printf("保活排程: 要求每日至少 %d 次保活、最后一小时（%02d 点）追加检查；配置 %v 未达标，已补齐 %v（实际执行 %v）",
+		log.Printf("保活排程: 要求每日至少 %d 个检查窗口、最后一小时（%02d 点）追加复核；配置 %v 未达标，已补齐 %v（实际执行 %v）",
 			keepaliveMinRoundsPerDay, keepaliveCheckHour, s.cfg.KeepaliveHours, added, eff)
 	}
 }
@@ -262,7 +262,7 @@ func (s *Scheduler) Reconfigure(checkinHours, travelHours, activityHours, keepal
 	}
 	if len(keepaliveHours) > 0 {
 		s.cfg.KeepaliveHours = keepaliveHours
-		// 覆盖保证：每日至少 4 次 + 最后一小时检查；用户配置本身保持原样。
+		// 覆盖保证：每日至少 4 个检查窗口 + 最后一小时复核；用户配置本身保持原样。
 		s.refreshKeepaliveHoursLocked()
 	}
 	if len(blackcatHours) > 0 {
@@ -666,10 +666,14 @@ func (s *Scheduler) checkActivityStreak(a *auth.Auth) bool {
 // 连续 sessionDeadThreshold 次（3 次）才禁用（P0-1：13 个 disabled 号全是历史误判）。
 // 刷新成功 → ClearSessionDead 清计数（错误判定的账号有复活路径）。
 //
-// 这是面板「全部保活」的手动入口，保持「立即、全量」语义；定时排程走
-// runKeepaliveWindow（窗口错峰 + 瞬时失败重试），两者共用 keepaliveOne。
+// 这是面板「全部保活」的手动入口，保持「立即、全量」语义（**强制刷新**，不受定时
+// 排程的 24h 到期判断限制），但账号间按 keepaliveGap（2–9s）节流：此前无间隔连续
+// 打刷新接口会在几秒内轮换全池 RT，既可能触发上游限流，也放大一次性 RT 轮换的
+// 重用/风控风险（2026-12-20 UAT 16:45 手动全量保活 15 个号同秒刷新）。
+// 定时排程走 runKeepaliveWindow（窗口错峰 + 到期判断 + 瞬时失败重试），两者共用 keepaliveOne。
 func (s *Scheduler) RunKeepaliveNow() {
 	includeDisabled := s.includeDisabledInTasks()
+	first := true
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled && !includeDisabled {
 			continue
@@ -678,6 +682,12 @@ func (s *Scheduler) RunKeepaliveNow() {
 		if a == nil || a.RefreshTokenValue() == "" {
 			continue
 		}
+		if !first {
+			if gap := keepaliveGap(); gap > 0 {
+				time.Sleep(gap)
+			}
+		}
+		first = false
 		if err := s.keepaliveOne(st); err != nil {
 			log.Printf("keepalive %s: %v", logfmt.Label(st.UID, st.Nickname), err)
 		}

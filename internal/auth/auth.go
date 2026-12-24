@@ -27,7 +27,14 @@ type Auth struct {
 	AccessToken  string
 	RefreshToken string
 	ExpiresAt    int64 // Unix 秒
-	Domain       string
+	// LastRefreshTime 最近一次成功刷新（或登录）的 Unix 秒；0 = 未知。
+	// 对齐官方客户端同名字段（官方用毫秒；本结构体其余时间戳均为秒，故统一用秒）。
+	// 保活按「距上次刷新约 24h」决定是否真正续期，避免一天多轮无条件轮换 refresh token。
+	LastRefreshTime int64
+	// RefreshExpiresAt refresh token 到期 Unix 秒（来自刷新/登录响应的 refreshExpiresIn；
+	// 存量文件缺失时 Parse 从 refresh token JWT 的 exp claim 回填）；0 = 未知。
+	RefreshExpiresAt int64
+	Domain           string
 	// realm 账号域（"cn" / "global"），落盘于 auth.realm（嵌套形）或顶层 realm（扁平形）。
 	// 空 = 缺省：Realm() 按 domain 后缀回落，最终恒非空。
 	//
@@ -102,6 +109,27 @@ func (a *Auth) ExpiresAtValue() int64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.ExpiresAt
+}
+
+// LastRefreshTimeValue 加锁读取最近一次成功刷新（或登录）的 Unix 秒（0 = 未知）。
+// 保活到期判断（约 24h 节奏）与 RefreshToken 写方并发，必须经本方法取值。
+func (a *Auth) LastRefreshTimeValue() int64 {
+	if a == nil {
+		return 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.LastRefreshTime
+}
+
+// RefreshExpiresAtValue 加锁读取 refresh token 到期 Unix 秒（0 = 未知）。
+func (a *Auth) RefreshExpiresAtValue() int64 {
+	if a == nil {
+		return 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.RefreshExpiresAt
 }
 
 // globalEnabled 全局开关：global realm 是否路由（D5 双保险）。
@@ -302,11 +330,13 @@ func Parse(raw []byte) (*Auth, error) {
 	if _, nested := probe["auth"]; nested {
 		var n struct {
 			Auth struct {
-				AccessToken  string `json:"accessToken"`
-				RefreshToken string `json:"refreshToken"`
-				ExpiresAt    int64  `json:"expiresAt"`
-				Domain       string `json:"domain"`
-				Realm        string `json:"realm"`
+				AccessToken      string `json:"accessToken"`
+				RefreshToken     string `json:"refreshToken"`
+				ExpiresAt        int64  `json:"expiresAt"`
+				LastRefreshTime  int64  `json:"lastRefreshTime"`
+				RefreshExpiresAt int64  `json:"refreshExpiresAt"`
+				Domain           string `json:"domain"`
+				Realm            string `json:"realm"`
 			} `json:"auth"`
 			Account struct {
 				UID          string `json:"uid"`
@@ -320,47 +350,88 @@ func Parse(raw []byte) (*Auth, error) {
 			return nil, fmt.Errorf("storage_parse_error: %w", err)
 		}
 		a = Auth{
-			AccessToken:  n.Auth.AccessToken,
-			RefreshToken: n.Auth.RefreshToken,
-			ExpiresAt:    n.Auth.ExpiresAt,
-			Domain:       n.Auth.Domain,
-			realm:        n.Auth.Realm,
-			UID:          n.Account.UID,
-			EnterpriseID: n.Account.EnterpriseID,
-			Nickname:     n.Account.Nickname,
-			DeviceToken:  n.DeviceToken,
+			AccessToken:      n.Auth.AccessToken,
+			RefreshToken:     n.Auth.RefreshToken,
+			ExpiresAt:        n.Auth.ExpiresAt,
+			LastRefreshTime:  n.Auth.LastRefreshTime,
+			RefreshExpiresAt: n.Auth.RefreshExpiresAt,
+			Domain:           n.Auth.Domain,
+			realm:            n.Auth.Realm,
+			UID:              n.Account.UID,
+			EnterpriseID:     n.Account.EnterpriseID,
+			Nickname:         n.Account.Nickname,
+			DeviceToken:      n.DeviceToken,
 		}
 	} else {
 		var f struct {
-			AccessToken  string `json:"accessToken"`
-			RefreshToken string `json:"refreshToken"`
-			ExpiresAt    int64  `json:"expiresAt"`
-			Domain       string `json:"domain"`
-			Realm        string `json:"realm"`
-			UID          string `json:"uid"`
-			EnterpriseID string `json:"enterpriseId"`
-			Nickname     string `json:"nickname"`
-			DeviceToken  string `json:"device_token"`
+			AccessToken      string `json:"accessToken"`
+			RefreshToken     string `json:"refreshToken"`
+			ExpiresAt        int64  `json:"expiresAt"`
+			LastRefreshTime  int64  `json:"lastRefreshTime"`
+			RefreshExpiresAt int64  `json:"refreshExpiresAt"`
+			Domain           string `json:"domain"`
+			Realm            string `json:"realm"`
+			UID              string `json:"uid"`
+			EnterpriseID     string `json:"enterpriseId"`
+			Nickname         string `json:"nickname"`
+			DeviceToken      string `json:"device_token"`
 		}
 		if err := json.Unmarshal(raw, &f); err != nil {
 			return nil, fmt.Errorf("storage_parse_error: %w", err)
 		}
 		a = Auth{
-			AccessToken:  f.AccessToken,
-			RefreshToken: f.RefreshToken,
-			ExpiresAt:    f.ExpiresAt,
-			Domain:       f.Domain,
-			realm:        f.Realm,
-			UID:          f.UID,
-			EnterpriseID: f.EnterpriseID,
-			Nickname:     f.Nickname,
-			DeviceToken:  f.DeviceToken,
+			AccessToken:      f.AccessToken,
+			RefreshToken:     f.RefreshToken,
+			ExpiresAt:        f.ExpiresAt,
+			LastRefreshTime:  f.LastRefreshTime,
+			RefreshExpiresAt: f.RefreshExpiresAt,
+			Domain:           f.Domain,
+			realm:            f.Realm,
+			UID:              f.UID,
+			EnterpriseID:     f.EnterpriseID,
+			Nickname:         f.Nickname,
+			DeviceToken:      f.DeviceToken,
 		}
 	}
 	if strings.TrimSpace(a.AccessToken) == "" {
 		return nil, fmt.Errorf("parse_error: missing accessToken")
 	}
+	// 存量 auth 文件没有 lastRefreshTime/refreshExpiresAt：从 refresh token JWT 的
+	// iat/exp claim 回填（上游签发时二者一致：iat=上次刷新时刻、exp=+30d）。
+	// 非 JWT 或缺 claim 时保持 0（保活据此视为「到期，先刷一次」）。
+	if a.LastRefreshTime <= 0 || a.RefreshExpiresAt <= 0 {
+		iat, exp := jwtIssuedAndExpired(a.RefreshToken)
+		if a.LastRefreshTime <= 0 && iat > 0 {
+			a.LastRefreshTime = iat
+		}
+		if a.RefreshExpiresAt <= 0 && exp > 0 {
+			a.RefreshExpiresAt = exp
+		}
+	}
 	return &a, nil
+}
+
+// jwtIssuedAndExpired 尝试从 JWT payload 读取 iat/exp（Unix 秒）。
+// 非 JWT / 解码失败返回 0,0（调用方按未知处理，不报错）。
+func jwtIssuedAndExpired(token string) (iat, exp int64) {
+	parts := strings.Split(token, ".")
+	if len(parts) < 2 {
+		return 0, 0
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		if raw, err = base64.URLEncoding.DecodeString(parts[1]); err != nil {
+			return 0, 0
+		}
+	}
+	var payload struct {
+		Iat int64 `json:"iat"`
+		Exp int64 `json:"exp"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return 0, 0
+	}
+	return payload.Iat, payload.Exp
 }
 
 // SaveAtomic 以嵌套形原子写回 FilePath（tmp + rename），保持嵌套形（插件可读）格式。
@@ -375,14 +446,22 @@ func (a *Auth) SaveAtomic() error {
 	if a.FilePath == "" {
 		return fmt.Errorf("no FilePath set")
 	}
+	authDoc := map[string]any{
+		"accessToken":  a.AccessToken,
+		"refreshToken": a.RefreshToken,
+		"expiresAt":    a.ExpiresAt,
+		"domain":       a.Domain,
+		"realm":        a.realm,
+	}
+	// 刷新节奏字段：已知才写（未知/旧文件不引入 0 值键，保持旧形态）。
+	if a.LastRefreshTime > 0 {
+		authDoc["lastRefreshTime"] = a.LastRefreshTime
+	}
+	if a.RefreshExpiresAt > 0 {
+		authDoc["refreshExpiresAt"] = a.RefreshExpiresAt
+	}
 	doc := map[string]any{
-		"auth": map[string]any{
-			"accessToken":  a.AccessToken,
-			"refreshToken": a.RefreshToken,
-			"expiresAt":    a.ExpiresAt,
-			"domain":       a.Domain,
-			"realm":        a.realm,
-		},
+		"auth": authDoc,
 		"account": map[string]any{
 			"uid":          a.UID,
 			"enterpriseId": a.EnterpriseID,

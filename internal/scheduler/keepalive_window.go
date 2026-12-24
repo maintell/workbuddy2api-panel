@@ -1,17 +1,24 @@
-// keepalive_window.go 保活（token 刷新）错峰 + 失败重试。
+// keepalive_window.go 保活（token 刷新）错峰 + 到期判断 + 失败重试。
 //
 // 背景（2026-12 线上实测）：原 RunKeepaliveNow 在整点把池内账号按 UID 序在
 // 同一秒内逐个请求 /v2/plugin/auth/token/refresh，上游按 IP 限流立刻回
 // 429 Too Many Requests；而保活一天只有这一轮、失败后不重试——每天约一半
-// 账号续不上，access token 约 28 天自然过期后账号直接失效（更有账号在多天
-// 连续 429 后 refresh token 被吊销、连续 3 次 12153 被禁用）。
+// 账号续不上，access token 约 28 天自然过期后账号直接失效。
 //
-// 本文件做三件事（与签到窗口同套错峰思路，见 checkin_window.go）：
+// 续期节奏对齐官方客户端（5.13.1 main/common2.js scheduleRefreshSession）：
+// 距上次成功刷新 / 登录约 24h（±5min）才真正续期一次；access token 剩余不足
+// 24h 或 refresh token 临近到期时提前刷。上游 refresh token 一次性轮换 + 重用
+// 检测，同一个 token family 只要有一方拿旧 RT 去刷就整族吊销（12153）；网关
+// 每天多轮无条件轮换只会放大撞车/被风控概率，所以保留多轮检查窗口，但未到期
+// 的账号只检查不刷新。
+//
+// 本文件做四件事（与签到窗口同套错峰思路，见 checkin_window.go）：
 //
 //	① 窗口内每号一个偏移：由 (uid, 日期, 窗口小时) 哈希派生、重启不重抽，
 //	   跨天必变；顺序同样由哈希决定，不跟 UID 序；
 //	② 账号间随机节流 2–9s，任一时刻只有一个 refresh 在途；
-//	③ 瞬时错误（429 / 5xx / 网络）在窗口内按退避重试（上限见
+//	③ 每号只在到期时 refresh（约 24h 一次，见 keepaliveDue）；未到期跳过；
+//	④ 瞬时错误（429 / 5xx / 网络）在窗口内按退避重试（上限见
 //	   keepaliveRetryDelays）；12153 等终态错误不重试，只计一次 session dead。
 package scheduler
 
@@ -23,6 +30,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfmt"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
@@ -38,6 +46,48 @@ var (
 // keepaliveRetryDelays 瞬时失败后的重试等待（索引 = 该账号已失败次数，超出取末项）。
 // 2 次重试（3 次尝试）足以穿过限流窗口；变量供测试压到毫秒级。
 var keepaliveRetryDelays = []time.Duration{3 * time.Minute, 12 * time.Minute}
+
+// 保活续期节奏（对齐官方客户端 5.13.1）：
+//   - 官方定时刷新 = lastRefreshTime + 24h ± 5min（实测 864e5ms + rand(0..10min) - 5min）；
+//   - access token 剩余不足 24h 时改为立即刷新（5-6 分钟内的快路径）。
+//
+// 本网关的定时点是整点窗口（默认 5 个），所以实际间隔 = 满 24h±5min 后第一个到达的
+// 窗口，通常在 24–30h 之间；28 天 access / 30 天 refresh 的寿命下安全余量充足。
+var (
+	keepaliveRefreshBase   = 24*time.Hour - 5*time.Minute // 最早到期点：23h55m
+	keepaliveRefreshJitter = 10 * time.Minute             // 0..10m 确定性抖动
+	keepaliveNearExpiry    = 24 * time.Hour               // 剩余不足 24h：立即续期
+)
+
+// keepaliveDue 报告账号在 now 是否到达续期时点（官方客户端节奏）。
+//   - access token 剩余 <= 24h（或已过期）→ 到期；
+//   - refresh token 剩余 <= 24h → 到期（否则错过窗口会导致整号失效）；
+//   - 上次刷新时间未知（<=0，且 JWT 回填失败）→ 视为到期（首次刷过后即进入 24h 节奏）；
+//   - 其他：距上次刷新 >= 23h55m + (uid, 上次刷新时刻) 哈希派生的 0..10m 抖动 → 到期。
+//
+// 抖动按 (uid, 上次刷新时刻) 确定性派生：同一天多个窗口反复判断结果一致、重启不重抽，
+// 又不会让全池账号在 24h 整点同一秒集中续期。
+func keepaliveDue(a *auth.Auth, now time.Time) bool {
+	if a == nil {
+		return false
+	}
+	if exp := a.ExpiresAtValue(); exp > 0 && time.Unix(exp, 0).Sub(now) <= keepaliveNearExpiry {
+		return true
+	}
+	if exp := a.RefreshExpiresAtValue(); exp > 0 && time.Unix(exp, 0).Sub(now) <= keepaliveNearExpiry {
+		return true
+	}
+	last := a.LastRefreshTimeValue()
+	if last <= 0 {
+		return true
+	}
+	due := keepaliveRefreshBase
+	if sec := keepaliveRefreshJitter / time.Second; sec > 0 {
+		off, _ := spreadKey("wb2api/keepalive-due", a.UID, time.Unix(last, 0), 0)
+		due += time.Duration(off%uint64(sec)) * time.Second
+	}
+	return now.Sub(time.Unix(last, 0)) >= due
+}
 
 // keepaliveSlot 单账号一次保活尝试（首轮或重试）的计划项。
 type keepaliveSlot struct {
@@ -179,8 +229,9 @@ func (s *Scheduler) keepaliveWindowPlan(start time.Time) []keepaliveSlot {
 	return out
 }
 
-// runKeepaliveWindow 执行一个保活窗口：按计划时点逐个刷新，瞬时失败按退避重试。
-// 同一时刻只允许一个窗口在跑（TryLock）——重叠窗口直接跳过（每个窗口都是全量）。
+// runKeepaliveWindow 执行一个保活窗口：先按到期节奏筛出需要续期的账号，
+// 再按计划时点逐个刷新，瞬时失败按退避重试。
+// 同一时刻只允许一个窗口在跑（TryLock）——重叠窗口直接跳过。
 func (s *Scheduler) runKeepaliveWindow(ctx context.Context, start time.Time) {
 	if s.cfg.Pool == nil || s.cfg.Upstream == nil {
 		return
@@ -191,16 +242,30 @@ func (s *Scheduler) runKeepaliveWindow(ctx context.Context, start time.Time) {
 	}
 	defer s.keepaliveRun.Unlock()
 
-	queue := s.keepaliveWindowPlan(start)
-	if len(queue) == 0 {
+	all := s.keepaliveWindowPlan(start)
+	if len(all) == 0 {
 		return
 	}
 	tag := "keepalive 窗口"
 	if s.isKeepaliveCheckHour(start.Hour()) {
 		tag = "keepalive 检查轮" // 每天最后一小时（23 点）的追加检查
 	}
-	log.Printf("%s %s: %d 个账号错峰刷新，最晚 %s",
-		tag, start.Format("15:04"), len(queue), queue[len(queue)-1].at.Format("15:04"))
+	// 到期筛选：窗口仍逐号「检查」，但只有到达约 24h 续期时点的账号才真正 refresh。
+	// 未到期账号保持原 token（不轮换、不消耗 RT），下一窗口到期后再刷。
+	now := time.Now()
+	queue := make([]keepaliveSlot, 0, len(all))
+	for _, sl := range all {
+		if a := s.cfg.Pool.AuthByUID(sl.uid); a != nil && keepaliveDue(a, now) {
+			queue = append(queue, sl)
+		}
+	}
+	if len(queue) == 0 {
+		log.Printf("%s %s: %d 个账号均未到 24h 续期时点，本轮只检查不刷新",
+			tag, start.Format("15:04"), len(all))
+		return
+	}
+	log.Printf("%s %s: %d/%d 个账号到期错峰刷新，最晚 %s",
+		tag, start.Format("15:04"), len(queue), len(all), queue[len(queue)-1].at.Format("15:04"))
 
 	var last time.Time
 	for len(queue) > 0 {
@@ -223,6 +288,11 @@ func (s *Scheduler) runKeepaliveWindow(ctx context.Context, start time.Time) {
 		}
 		st, ok := s.cfg.Pool.Status(sl.uid)
 		if !ok {
+			continue
+		}
+		// 执行前复核到期：计划生成到本槽位之间可能已被手动「全部保活」刷新过
+		// （或窗口跨度数十分钟），已到期的才刷，避免短时间内重复轮换 RT。
+		if a := s.cfg.Pool.AuthByUID(sl.uid); a == nil || !keepaliveDue(a, time.Now()) {
 			continue
 		}
 		last = time.Now()

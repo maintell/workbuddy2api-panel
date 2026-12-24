@@ -336,3 +336,92 @@ func TestKeepaliveWindowPlanSpacingExtendsTinySpread(t *testing.T) {
 		t.Fatalf("跨度 %v 超出自适应上限（5×61s）", span)
 	}
 }
+
+// TestKeepaliveDue 约 24h 官方节奏：满 24h±5min 才到期；access/refresh token 剩余
+// 不足 24h 或上次刷新未知立即到期。
+func TestKeepaliveDue(t *testing.T) {
+	now := time.Now()
+	far := now.Add(20 * 24 * time.Hour).Unix()
+	cases := []struct {
+		name string
+		a    *auth.Auth
+		want bool
+	}{
+		{"未到24h不刷", &auth.Auth{UID: "u1", ExpiresAt: far, RefreshExpiresAt: far, LastRefreshTime: now.Add(-23 * time.Hour).Unix()}, false},
+		{"满24h+抖动后到期", &auth.Auth{UID: "u1", ExpiresAt: far, RefreshExpiresAt: far, LastRefreshTime: now.Add(-24*time.Hour - 10*time.Minute).Unix()}, true},
+		{"access临期提前刷", &auth.Auth{UID: "u1", ExpiresAt: now.Add(23 * time.Hour).Unix(), RefreshExpiresAt: far, LastRefreshTime: now.Add(-time.Hour).Unix()}, true},
+		{"refresh临期提前刷", &auth.Auth{UID: "u1", ExpiresAt: far, RefreshExpiresAt: now.Add(23 * time.Hour).Unix(), LastRefreshTime: now.Add(-time.Hour).Unix()}, true},
+		{"上次刷新未知视为到期", &auth.Auth{UID: "u1", ExpiresAt: far, RefreshExpiresAt: far}, true},
+	}
+	for _, c := range cases {
+		if got := keepaliveDue(c.a, now); got != c.want {
+			t.Errorf("%s: keepaliveDue=%v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestKeepaliveWindowSkipsNotDue 窗口保留检查，但未到 24h 续期时点的账号不刷新；
+// 到期刷过一次后，紧接着的下一窗口不再重复刷新（一天多轮窗口 ≠ 多轮续期）。
+func TestKeepaliveWindowSkipsNotDue(t *testing.T) {
+	fastKeepalive(t)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Write([]byte(`{"code":0,"data":{"accessToken":"new-at","refreshToken":"new-rt","expiresIn":2419200,"refreshExpiresIn":2591999}}`))
+	}))
+	defer srv.Close()
+
+	now := time.Now()
+	p := pool.New("")
+	a := &auth.Auth{
+		UID:              "u1",
+		AccessToken:      "old",
+		RefreshToken:     "rt",
+		ExpiresAt:        now.Add(20 * 24 * time.Hour).Unix(),
+		RefreshExpiresAt: now.Add(25 * 24 * time.Hour).Unix(),
+		LastRefreshTime:  now.Add(-2 * time.Hour).Unix(),
+	}
+	p.Add(a)
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+
+	// 未到期：只检查不刷新。
+	s.runKeepaliveWindow(context.Background(), now)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("未到期不应刷新: calls=%d", got)
+	}
+	// 到期（距上次 25h）：刷新一次。
+	a.LastRefreshTime = now.Add(-25 * time.Hour).Unix()
+	s.runKeepaliveWindow(context.Background(), now)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("到期应刷新一次: calls=%d", got)
+	}
+	// 刚刷新成功 → 后续窗口（23 点/02 点等）不再重复轮换 RT。
+	s.runKeepaliveWindow(context.Background(), now)
+	s.runKeepaliveWindow(context.Background(), now)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("刚刷新成功后应跳过后续窗口: calls=%d", got)
+	}
+}
+
+// TestRunKeepaliveNowForcesEvenWhenNotDue 手动「全部保活」仍强制刷新（不受到期判断限制）。
+func TestRunKeepaliveNowForcesEvenWhenNotDue(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Write([]byte(`{"code":0,"data":{"accessToken":"new","refreshToken":"newrt","expiresIn":2419200,"refreshExpiresIn":2591999}}`))
+	}))
+	defer srv.Close()
+
+	now := time.Now()
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "old", RefreshToken: "rt",
+		ExpiresAt: now.Add(20 * 24 * time.Hour).Unix(), RefreshExpiresAt: now.Add(25 * 24 * time.Hour).Unix(),
+		LastRefreshTime: now.Unix()})
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+	s.RunKeepaliveNow()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("手动全量保活应强制刷新: calls=%d", got)
+	}
+}

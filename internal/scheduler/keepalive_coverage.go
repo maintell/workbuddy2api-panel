@@ -1,19 +1,24 @@
-// keepalive_coverage.go 保活轮次的覆盖保证。
+// keepalive_coverage.go 保活检查窗口的覆盖保证。
 //
 // 业务要求（2026-12-20）：
 //
-//	① 每日至少 4 次保活动作（token 刷新轮次）；
+//	① 每日至少 4 个保活检查窗口；
 //	② 每天最后一小时（23:00–23:59）追加一次检查轮；
 //	③ 窗口内相邻两次保活动作错峰大于 1 分钟（落在 keepalive_window.go）。
+//
+// 2026-12-24 起对延续期节奏对齐官方客户端（5.13.1 main/common2.js）：
+// 窗口仍逐号检查，但每个账号只在距上次成功刷新 / 登录约 24h（±5min）后才真正
+// 调 refresh（见 keepalive_window.go keepaliveDue）。上游 refresh token 是一次性
+// 轮换 + 重用检测，一天多轮无条件轮换只会放大撞车与整族吊销（12153）的风险。
 //
 // ① ② 是硬保证：用户配置的 schedule.keepalive_hours 达不到时，按固定锚点
 // **补齐实际执行时点**（不改写用户配置，面板仍回显用户填的值），并在启动/热更新
 // 时记一行日志说明补了哪些小时。与签到覆盖保证（checkin_coverage.go）同款，
 // 补齐是确定性的——同一份配置每次得到同一结果，重启不会漂移。
 //
-// 「检查轮」在保活语义里就是一次全量刷新 + 状态确认：token 有效则续期成功，
-// 失效（12153）则照常计 session dead。把它固定在 23 点，是为了在当日结束前
-// 兜住白天各轮失败的账号，避免带着过期 token 跨天。
+// 「检查轮」= 逐号检查到期状态：到期的号续期（token 有效则成功，失效 12153 照常
+// 计 session dead），未到期的号只检查不刷新。固定在 23 点的复核轮用于在当日结束
+// 前兜住白天各轮失败的账号，避免带着过期 token 跨天。
 package scheduler
 
 import (
@@ -22,16 +27,17 @@ import (
 )
 
 const (
-	// keepaliveMinRoundsPerDay 每日保活轮次下限（含最后一小时检查轮）。
+	// keepaliveMinRoundsPerDay 每日保活检查窗口下限（含最后一小时复核轮）。
 	keepaliveMinRoundsPerDay = 4
-	// keepaliveCheckHour 每日最后一小时的检查轮（23:00–23:59）。
+	// keepaliveCheckHour 每日最后一小时的复核轮（23:00–23:59）。
 	keepaliveCheckHour = 23
 	// keepaliveMinSlotGap 同一窗口内相邻两个账号的最小错峰间隔（要求「错峰大于 1 分钟」）。
 	// 取 61s 而不是 60s：整一分钟不算「大于」。
 	keepaliveMinSlotGap = 61 * time.Second
 )
 
-// defaultKeepaliveHours 默认保活时点：02/10/16/20 四轮保活 + 23 点最后一小时检查。
+// defaultKeepaliveHours 默认保活检查时点：02/10/16/20 四轮检查 + 23 点最后一小时复核。
+// 每号实际续期仍按约 24h 节奏（keepaliveDue），不是每个窗口都刷新。
 var defaultKeepaliveHours = []int{2, 10, 16, 20, 23}
 
 // keepaliveAnchors 补齐轮次用的锚点（按顺序取尚未占用的小时；不含 23——最后一小时

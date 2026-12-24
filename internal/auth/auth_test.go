@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"encoding/base64"
 	"io"
 	"log"
 	"os"
@@ -83,6 +84,68 @@ func TestLoadDirLoadsAllValid(t *testing.T) {
 		if a.FilePath == "" {
 			t.Error("FilePath not set")
 		}
+	}
+}
+
+// TestParseRefreshTimingFields lastRefreshTime / refreshExpiresAt 新旧形态解析 +
+// SaveAtomic 写回 roundtrip（嵌套形）。
+func TestParseRefreshTimingFields(t *testing.T) {
+	raw := []byte(`{"auth":{"accessToken":"at","refreshToken":"rt","expiresAt":1753600000,"lastRefreshTime":1753600000,"refreshExpiresAt":1756192000,"domain":""},"account":{"uid":"u1"}}`)
+	a, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if a.LastRefreshTime != 1753600000 || a.RefreshExpiresAt != 1756192000 {
+		t.Fatalf("timing fields: last=%d refreshExp=%d", a.LastRefreshTime, a.RefreshExpiresAt)
+	}
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "workbuddy-u1.json")
+	a.FilePath = fp
+	if err := a.SaveAtomic(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	out, err := os.ReadFile(fp)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	b, err := Parse(out)
+	if err != nil {
+		t.Fatalf("reparse: %v", err)
+	}
+	if b.LastRefreshTime != 1753600000 || b.RefreshExpiresAt != 1756192000 {
+		t.Errorf("roundtrip timing fields: last=%d refreshExp=%d", b.LastRefreshTime, b.RefreshExpiresAt)
+	}
+}
+
+// TestParseBackfillsTimingFromJWT 存量 auth 文件没有 timing 字段：从 refresh token
+// JWT 的 iat/exp 回填（上游签发令牌 iat=刷新时刻、exp=+30d）。非 JWT 保持 0。
+func TestParseBackfillsTimingFromJWT(t *testing.T) {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"iat":1798000000,"exp":1800592000}`))
+	rt := "eyJhbGciOiJub25lIn0." + payload + ".sig"
+	raw := []byte(`{"auth":{"accessToken":"at","refreshToken":"` + rt + `","expiresAt":1798000000,"domain":""},"account":{"uid":"u1"}}`)
+	a, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if a.LastRefreshTime != 1798000000 || a.RefreshExpiresAt != 1800592000 {
+		t.Errorf("jwt backfill: last=%d refreshExp=%d", a.LastRefreshTime, a.RefreshExpiresAt)
+	}
+	// 显式字段优先于 JWT claim。
+	raw2 := []byte(`{"auth":{"accessToken":"at","refreshToken":"` + rt + `","expiresAt":1798000000,"lastRefreshTime":1798001234,"refreshExpiresAt":1800592345,"domain":""},"account":{"uid":"u1"}}`)
+	b, err := Parse(raw2)
+	if err != nil {
+		t.Fatalf("parse2: %v", err)
+	}
+	if b.LastRefreshTime != 1798001234 || b.RefreshExpiresAt != 1800592345 {
+		t.Errorf("explicit fields should win: last=%d refreshExp=%d", b.LastRefreshTime, b.RefreshExpiresAt)
+	}
+	// 非 JWT refresh token 不回填。
+	c, err := Parse([]byte(`{"auth":{"accessToken":"at","refreshToken":"rt","expiresAt":1},"account":{"uid":"u2"}}`))
+	if err != nil {
+		t.Fatalf("parse3: %v", err)
+	}
+	if c.LastRefreshTime != 0 || c.RefreshExpiresAt != 0 {
+		t.Errorf("non-JWT should stay zero: last=%d refreshExp=%d", c.LastRefreshTime, c.RefreshExpiresAt)
 	}
 }
 
