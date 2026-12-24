@@ -337,8 +337,8 @@ func TestKeepaliveWindowPlanSpacingExtendsTinySpread(t *testing.T) {
 	}
 }
 
-// TestKeepaliveDue 约 24h 官方节奏：满 24h±5min 才到期；access/refresh token 剩余
-// 不足 24h 或上次刷新未知立即到期。
+// TestKeepaliveDue 约 24h 官方节奏：22h50m–23h00m 后到期（保证每天命中窗口）；
+// access/refresh token 剩余不足 24h 或上次刷新未知立即到期。
 func TestKeepaliveDue(t *testing.T) {
 	now := time.Now()
 	far := now.Add(20 * 24 * time.Hour).Unix()
@@ -347,8 +347,8 @@ func TestKeepaliveDue(t *testing.T) {
 		a    *auth.Auth
 		want bool
 	}{
-		{"未到24h不刷", &auth.Auth{UID: "u1", ExpiresAt: far, RefreshExpiresAt: far, LastRefreshTime: now.Add(-23 * time.Hour).Unix()}, false},
-		{"满24h+抖动后到期", &auth.Auth{UID: "u1", ExpiresAt: far, RefreshExpiresAt: far, LastRefreshTime: now.Add(-24*time.Hour - 10*time.Minute).Unix()}, true},
+		{"未到22h50m不刷", &auth.Auth{UID: "u1", ExpiresAt: far, RefreshExpiresAt: far, LastRefreshTime: now.Add(-22 * time.Hour).Unix()}, false},
+		{"满23h+抖动后到期", &auth.Auth{UID: "u1", ExpiresAt: far, RefreshExpiresAt: far, LastRefreshTime: now.Add(-23*time.Hour - 10*time.Minute).Unix()}, true},
 		{"access临期提前刷", &auth.Auth{UID: "u1", ExpiresAt: now.Add(23 * time.Hour).Unix(), RefreshExpiresAt: far, LastRefreshTime: now.Add(-time.Hour).Unix()}, true},
 		{"refresh临期提前刷", &auth.Auth{UID: "u1", ExpiresAt: far, RefreshExpiresAt: now.Add(23 * time.Hour).Unix(), LastRefreshTime: now.Add(-time.Hour).Unix()}, true},
 		{"上次刷新未知视为到期", &auth.Auth{UID: "u1", ExpiresAt: far, RefreshExpiresAt: far}, true},

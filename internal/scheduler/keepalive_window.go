@@ -51,19 +51,23 @@ var keepaliveRetryDelays = []time.Duration{3 * time.Minute, 12 * time.Minute}
 //   - 官方定时刷新 = lastRefreshTime + 24h ± 5min（实测 864e5ms + rand(0..10min) - 5min）；
 //   - access token 剩余不足 24h 时改为立即刷新（5-6 分钟内的快路径）。
 //
-// 本网关的定时点是整点窗口（默认 5 个），所以实际间隔 = 满 24h±5min 后第一个到达的
-// 窗口，通常在 24–30h 之间；28 天 access / 30 天 refresh 的寿命下安全余量充足。
+// 本网关的定时点是整点窗口（默认 5 个）且窗口内每号有 0–57 分钟的确定性偏移，
+// 同一窗口次日同小时的偏移可能比前一天早最多 ~57 分钟（间隔最短 ~23h03m）。若把
+// 到期阈值照字面定在 24h±5m，会有约 1/4 的号随机错过当天同小时窗口、把间隔拉到
+// 28–32h；阈值取 22h50m + 0..10m 抖动（≤23h00m），保证每个号每天稳定命中窗口，
+// 实际间隔约 23–25h，节奏与官方「约 24h 一次」一致；28 天 access / 30 天 refresh
+// 寿命下提前几十分钟续期无副作用。
 var (
-	keepaliveRefreshBase   = 24*time.Hour - 5*time.Minute // 最早到期点：23h55m
-	keepaliveRefreshJitter = 10 * time.Minute             // 0..10m 确定性抖动
-	keepaliveNearExpiry    = 24 * time.Hour               // 剩余不足 24h：立即续期
+	keepaliveRefreshBase   = 23*time.Hour - 10*time.Minute // 最早到期点：22h50m
+	keepaliveRefreshJitter = 10 * time.Minute              // 0..10m 确定性抖动 → 22h50m–23h00m
+	keepaliveNearExpiry    = 24 * time.Hour                // 剩余不足 24h：立即续期
 )
 
 // keepaliveDue 报告账号在 now 是否到达续期时点（官方客户端节奏）。
 //   - access token 剩余 <= 24h（或已过期）→ 到期；
 //   - refresh token 剩余 <= 24h → 到期（否则错过窗口会导致整号失效）；
 //   - 上次刷新时间未知（<=0，且 JWT 回填失败）→ 视为到期（首次刷过后即进入 24h 节奏）；
-//   - 其他：距上次刷新 >= 23h55m + (uid, 上次刷新时刻) 哈希派生的 0..10m 抖动 → 到期。
+//   - 其他：距上次刷新 >= 22h50m + (uid, 上次刷新时刻) 哈希派生的 0..10m 抖动 → 到期。
 //
 // 抖动按 (uid, 上次刷新时刻) 确定性派生：同一天多个窗口反复判断结果一致、重启不重抽，
 // 又不会让全池账号在 24h 整点同一秒集中续期。
