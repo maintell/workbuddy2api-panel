@@ -875,9 +875,16 @@ type CreditObserver func(uid string, credits int64)
 func New() *Client {
 	tr := newTransport()
 	c := &Client{
-		HTTP:          &http.Client{Timeout: 120 * time.Second, Transport: tr},
-		ChatHTTP:      &http.Client{Timeout: 0, Transport: tr}, // 无总时长；首字节由 ResponseHeaderTimeout 管
-		ChatBaseCN:    "https://copilot.tencent.com",
+		HTTP:     &http.Client{Timeout: 120 * time.Second, Transport: tr},
+		ChatHTTP: &http.Client{Timeout: 0, Transport: tr}, // 无总时长；首字节由 ResponseHeaderTimeout 管
+		// ChatBaseCN 取官方桌面端 product.json 的 **主入口** https://www.workbuddy.cn；
+		// copilot.tencent.com 是它 NetworkFailover 里的备选入口。本仓此前一直把备选
+		// 当主入口发全部 CN 对话，属于可判别的形态差异：2026-12-24 线上（uat-ubuntu）
+		// 用备选入口 + 已对齐桌面端的 UA/头族发 chat，上游首次放行（200）后即吊销
+		// 整个会话（401 Session has been revoked，refresh 回 12153 refresh token
+		// revoked）——账号只在被用于对话后失效，未使用的号长期有效。
+		// 需要回退旧入口时用配置 cn.chat_base 覆盖（空 = 用本默认）。
+		ChatBaseCN:    "https://www.workbuddy.cn",
 		BillingBaseCN: "https://www.codebuddy.cn",
 		WebBaseCN:     "https://www.workbuddy.cn",
 		// GlobalEnabled 缺省 true（与 config global.enabled 缺省 true 一致；纯 CN 部署行为不变：

@@ -217,7 +217,7 @@ WorkBuddy 桌面端更新到 **CN 5.13.1 / 国际版 5.12.4**（两侧版本号�
 | `X-Domain` | `www.codebuddy.cn`（CN）/ `www.workbuddy.ai`（国际） | 已一致 |
 | `X-Request-ID` = `X-Conversation-Message-ID` | 同值 32 hex；`X-Conversation-Request-ID` = `X-Root-Request-ID` | 已一致 |
 | billing UA | `axios/1.16.1`（主进程内置 axios，未套 WorkBuddy 指纹） | billing 域改用该值 |
-| 端点 | `www.workbuddy.cn` / `www.workbuddy.ai`；`copilot.tencent.com` / `www.codebuddy.cn` 与前者同网关（同返 openresty 401） | 保留可配置，默认未改 |
+| 端点 | `www.workbuddy.cn` / `www.workbuddy.ai`；`copilot.tencent.com` 是官方 product.json 里 NetworkFailover 的**备选**入口（同网关，同返 openresty 401） | CN chatBase 默认已对齐官方桌面端**主入口** `www.workbuddy.cn`（2026-12-24）；需要回退备选时用 `cn.chat_base` 覆盖 |
 | `X-Stainless-*` | 字段值同前（pkg 6.25.0、runtime-version `v22.21.1`） | 值已一致（大小写仍由 Go canonicalize） |
 
 实测踩到的几个坑，供下次复核参考：
@@ -244,7 +244,7 @@ flowchart LR
 
     P -. "读凭证 (0600)" .-> AUTH[("auths/*.json")]
     P -. "状态镜像" .-> REDIS[("Upstash Redis\n可选")]
-    U -->|"chat/completions (SSE)"| CB["CodeBuddy\ncopilot.tencent.com"]
+    U -->|"chat/completions (SSE)"| CB["WorkBuddy\nwww.workbuddy.cn"]
     U -->|"billing / auth / growth"| CB
 ```
 
@@ -568,6 +568,8 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 | 客户端错误 | 其余 4xx / 业务 `code≠0` | 不处罚，换号重试 | 即时 |
 
 **401 专项**：chat / 搜索路径收到 `401` 时先按官方客户端口径「业务 401 立即刷新」——**强制刷新一次 token 并同号重试**；刷新成功且重试成功则账号保持健康；刷新被拒（12153 等）或新 token 仍 401 → `ErrSessionDead` 禁用。此前 401 落 `ErrClient`（只换号 + 连败降权、不禁用）：全池会话被吊销时每个请求轮转 3 个号后恒 503 `no_healthy_account`，面板却仍显示账号健康（2026-12-24 uat-ubuntu 实案）。
+
+**CN 对话端点对齐**（2026-12-24）：CN 的 `chatBase` 默认必须是官方桌面端主入口 `https://www.workbuddy.cn`（product.json endpoint）；`copilot.tencent.com` 只是 NetworkFailover 的备选入口。历史默认走备选入口发「已对齐桌面端 UA/头族」的 chat 属于可判别的非官方形态：上游**首次请求放行 200 后即吊销整个会话**（随后 401 `Session has been revoked`、refresh `12153 refresh token revoked`），表现为「账号一被用于对话就 session dead、未用过的号长期有效」。配置 `cn.chat_base` 仅作回退备选入口用（装配期字段，保存需重启）。
 
 请求体解析失败（`11101`）与内容拦截一样**不罚账号**：问题在请求内容而非账号健康。网关不做请求体截断与预拦截，`11101` 均为客户端发来的畸形 JSON。
 
@@ -937,10 +939,11 @@ http://127.0.0.1:7863/panel/
 
 ### 上游端点
 
-上游接口均为 CodeBuddy 官方 CLI / 插件使用的**非公开 / 逆向接口**，未见公开 API 文档；路径及 Host 以代码内常量为准（见文末出处表）。两类 base：
+上游接口均为 CodeBuddy 官方 CLI / 插件使用的**非公开 / 逆向接口**，未见公开 API 文档；路径及 Host 以代码内常量为准（见文末出处表）。各 base：
 
-- **`copilot.tencent.com`**：聊天补全（SSE）、token 刷新、OAuth、模型列表、growth 域（旅行 / streak）
-- **`www.codebuddy.cn`**：每日签到、余额查询、活跃上报
+- **`www.workbuddy.cn`（CN 默认主入口，`chatBase`）**：聊天补全（SSE）、token 刷新、模型目录、growth 域（任务 / 旅行 / streak）；官方桌面端 product.json 的主入口。`copilot.tencent.com` 是官方 NetworkFailover 的**备选**入口（同网关、路径同构），`cn.chat_base` 可覆盖回它
+- **`copilot.tencent.com`**：仅 OAuth device flow（`auth/state`、`auth/token`、`login/account`，`internal/panel/login.go` 的 CLI 口径）
+- **`www.codebuddy.cn`（billing 域）**：每日签到、余额查询、活跃上报（`/v2/report`）
 
 | 相对路径（绝对路径见出处表） | 方法 | 用途 |
 |---|---|---|

@@ -7,14 +7,15 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
-// 老配置（无 cn 段）必须保留内置 CN base，零回归。
+// 老配置（无 cn 段）必须保留内置 CN base（2026-12-24 起为官方桌面端主入口
+// www.workbuddy.cn；copilot.tencent.com 只是备选入口）。
 func TestCNChatBaseDefaultKeepsBuiltin(t *testing.T) {
 	cfg, err := ParseConfig([]byte(`{}`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	up := upstream.New()
-	want := up.ChatBaseCN
+	want := "https://www.workbuddy.cn"
 	applyCNChatBase(up, cfg)
 	if up.ChatBaseCN != want {
 		t.Fatalf("ChatBaseCN=%q want builtin %q", up.ChatBaseCN, want)
@@ -22,13 +23,13 @@ func TestCNChatBaseDefaultKeepsBuiltin(t *testing.T) {
 }
 
 func TestCNChatBaseOverride(t *testing.T) {
-	cfg, err := ParseConfig([]byte(`{"cn":{"chat_base":"https://www.workbuddy.cn"}}`))
+	cfg, err := ParseConfig([]byte(`{"cn":{"chat_base":"https://copilot.tencent.com"}}`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	up := upstream.New()
 	applyCNChatBase(up, cfg)
-	if up.ChatBaseCN != "https://www.workbuddy.cn" {
+	if up.ChatBaseCN != "https://copilot.tencent.com" {
 		t.Fatalf("ChatBaseCN=%q want override", up.ChatBaseCN)
 	}
 	// global base 不受 cn 覆盖影响。
