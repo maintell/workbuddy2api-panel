@@ -10,7 +10,7 @@
 //
 // --realm 默认 cn。按 realm 切换上游端点与 Origin/Referer：
 //
-//	cn     → https://copilot.tencent.com（Origin: https://www.codebuddy.cn）
+//	cn     → https://www.workbuddy.cn（Origin: https://www.workbuddy.cn）
 //	global → https://www.workbuddy.ai（Origin: https://www.workbuddy.ai）
 //
 // state 落盘带 realm，poll 读回校验与命令行 --realm 一致（防混域）。
@@ -25,6 +25,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,13 +34,15 @@ import (
 	auth2 "github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
 
-// 上游常量：CN → copilot.tencent.com（Origin 为 codebuddy.cn）；global → www.workbuddy.ai
-// （base 与 Origin/Referer 同域）。端点 URL 由 realmConfig 按 realm 动态拼出，不再硬编码。
+// 上游常量：CN → www.workbuddy.cn（Origin 同主机）；global → www.workbuddy.ai
+// （base 与 Origin/Referer 同域）。5.13.2/5.13.4 官方 product.json 的 endpoint
+// 已统一为这两个主入口；copilot.tencent.com 仅作 NetworkFailover 备选。
 const (
-	upstreamBaseCN      = "https://copilot.tencent.com"
+	upstreamBaseCN      = "https://www.workbuddy.cn"
 	upstreamBaseGlobal  = "https://www.workbuddy.ai"
-	clientUA            = "CLI/2.63.2 CodeBuddy/2.63.2"
-	originRefererCN     = "https://www.codebuddy.cn"
+	clientUACN          = "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
+	clientUAGlobal      = "WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0"
+	originRefererCN     = "https://www.workbuddy.cn"
 	originRefererGlobal = "https://www.workbuddy.ai"
 )
 
@@ -53,7 +56,7 @@ var stateFile = filepath.Join(os.TempDir(), "wb2api-login-state.json")
 var exitFunc = os.Exit
 
 // realmConfig 按 realm 返回上游 base 与 Origin/Referer origin：global →
-// (www.workbuddy.ai, www.workbuddy.ai)；cn/非法/缺省 → (copilot.tencent.com, codebuddy.cn)。
+// (www.workbuddy.ai, www.workbuddy.ai)；cn/非法/缺省 → (www.workbuddy.cn, www.workbuddy.cn)。
 func realmConfig(realm string) (base, origin string) {
 	if realm == realmGlobal {
 		return upstreamBaseGlobal, originRefererGlobal
@@ -61,7 +64,7 @@ func realmConfig(realm string) (base, origin string) {
 	return upstreamBaseCN, originRefererCN
 }
 
-// commonHeaders 按 origin 设置通用请求头（Origin/Referer 随 realm 变化）。
+// commonHeaders 按 origin 设置通用请求头（Origin/Referer/UA/X-Domain 随 realm 变化）。
 // 返回 func(*http.Request)，由调用方按 realm 选定的 origin 构造一次后复用。
 func commonHeaders(origin string) func(*http.Request) {
 	return func(req *http.Request) {
@@ -70,7 +73,14 @@ func commonHeaders(origin string) func(*http.Request) {
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 		req.Header.Set("Origin", origin)
 		req.Header.Set("Referer", origin+"/")
-		req.Header.Set("User-Agent", clientUA)
+		ua := clientUACN
+		if strings.Contains(origin, "workbuddy.ai") {
+			ua = clientUAGlobal
+		}
+		req.Header.Set("User-Agent", ua)
+		if u, err := url.Parse(origin); err == nil && u.Host != "" {
+			req.Header.Set("X-Domain", u.Host)
+		}
 	}
 }
 
@@ -291,12 +301,21 @@ func buildLoginOutput(tok struct {
 	EnterpriseID string `json:"enterpriseId"`
 	Nickname     string `json:"nickname"`
 }) map[string]any {
+	domain := strings.TrimSpace(tok.Domain)
+	if domain == "" {
+		// 官方 5.13.x 登录响应带 domain；缺失时回落主入口 authority。
+		if realm == realmGlobal {
+			domain = "www.workbuddy.ai"
+		} else {
+			domain = "www.workbuddy.cn"
+		}
+	}
 	return map[string]any{
 		"access_token":  tok.AccessToken,
 		"refresh_token": tok.RefreshToken,
 		"expires_in":    tok.ExpiresIn,
-		"domain":        tok.Domain,
-		"realm":         auth2.ResolveRealm(realm, tok.Domain),
+		"domain":        domain,
+		"realm":         auth2.ResolveRealm(realm, domain),
 		"uid":           acct.UID,
 		"enterprise_id": acct.EnterpriseID,
 		"nickname":      acct.Nickname,

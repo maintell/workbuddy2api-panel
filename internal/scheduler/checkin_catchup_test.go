@@ -24,12 +24,19 @@ func newCatchupScheduler(t *testing.T, uids ...string) (*Scheduler, *pool.Pool) 
 	return New(Config{Pool: p}), p
 }
 
+// middayToday 返回今天中午 12:00（固定非最后六小时/最后一小时窗口，避免测试在
+// 23 点后跑因复核配额开启而依赖墙钟时刻）。
+func middayToday() time.Time {
+	now := time.Now()
+	return time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, now.Location())
+}
+
 // TestCatchupPlanSkipsDoneAccounts 已签号不进补签计划。
 func TestCatchupPlanSkipsDoneAccounts(t *testing.T) {
 	s, p := newCatchupScheduler(t, "u1", "u2")
 	p.NoteCheckinDone("u1")
 
-	plan := s.catchupPlan(time.Now(), false)
+	plan := s.catchupPlan(middayToday(), false)
 	if len(plan) != 1 || plan[0].uid != "u2" {
 		t.Fatalf("plan=%+v want only u2", plan)
 	}
@@ -97,7 +104,7 @@ func TestCatchupChecksPendingOnlyAndBacksOff(t *testing.T) {
 	s, p := stub.newScheduler(t)
 	p.NoteCheckinDone("u1") // u1 今日已签；u2 待签（且上游失败）
 
-	now := time.Now()
+	now := middayToday()
 	s.runCatchupAt(context.Background(), now, false)
 	if got := stub.ok.Load(); got != 0 {
 		t.Fatalf("已签号被重复签到：ok=%d want 0", got)

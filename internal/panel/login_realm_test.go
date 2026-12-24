@@ -1,11 +1,36 @@
 package panel
 
 import (
+	"net/http"
 	"testing"
 )
 
+// TestLoginCommonHeaders 钉住 5.13.x 设备流请求头：按 realm 取最新 UA、
+// X-Domain 跟随主入口主机、Origin/Referer 同域。
+func TestLoginCommonHeaders(t *testing.T) {
+	cases := []struct {
+		realm, origin, wantUA, wantDomain string
+	}{
+		{"cn", "https://www.workbuddy.cn", "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0", "www.workbuddy.cn"},
+		{"global", "https://www.workbuddy.ai", "WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0", "www.workbuddy.ai"},
+	}
+	for _, c := range cases {
+		req, _ := http.NewRequest(http.MethodPost, "https://example.test/v2/plugin/auth/state?platform=CLI", nil)
+		commonHeaders(req, c.origin)
+		if got := req.Header.Get("User-Agent"); got != c.wantUA {
+			t.Errorf("%s UA=%q want %q", c.realm, got, c.wantUA)
+		}
+		if got := req.Header.Get("X-Domain"); got != c.wantDomain {
+			t.Errorf("%s X-Domain=%q want %q", c.realm, got, c.wantDomain)
+		}
+		if got := req.Header.Get("Origin"); got != c.origin {
+			t.Errorf("%s Origin=%q want %q", c.realm, got, c.origin)
+		}
+	}
+}
+
 // TestLoginEndpoints realm→端点映射：global 三端点全在 workbuddy.ai 域，
-// cn/空/非法值 → copilot.tencent.com（零回归兜底）。
+// cn/空/非法值 → www.workbuddy.cn（官方 5.13.2 product.json 主入口，Origin 同域）。
 func TestLoginEndpoints(t *testing.T) {
 	cases := []struct {
 		realm      string
@@ -13,9 +38,9 @@ func TestLoginEndpoints(t *testing.T) {
 		wantOrigin string
 	}{
 		{"global", "https://www.workbuddy.ai/v2/plugin/auth/state?platform=CLI", "https://www.workbuddy.ai"},
-		{"cn", "https://copilot.tencent.com/v2/plugin/auth/state?platform=CLI", "https://www.codebuddy.cn"},
-		{"", "https://copilot.tencent.com/v2/plugin/auth/state?platform=CLI", "https://www.codebuddy.cn"},
-		{"weird", "https://copilot.tencent.com/v2/plugin/auth/state?platform=CLI", "https://www.codebuddy.cn"},
+		{"cn", "https://www.workbuddy.cn/v2/plugin/auth/state?platform=CLI", "https://www.workbuddy.cn"},
+		{"", "https://www.workbuddy.cn/v2/plugin/auth/state?platform=CLI", "https://www.workbuddy.cn"},
+		{"weird", "https://www.workbuddy.cn/v2/plugin/auth/state?platform=CLI", "https://www.workbuddy.cn"},
 	}
 	for _, c := range cases {
 		t.Run(c.realm, func(t *testing.T) {
@@ -33,9 +58,9 @@ func TestLoginEndpoints(t *testing.T) {
 					t.Errorf("global token/account endpoints should be workbuddy.ai: %q %q", tok, acct)
 				}
 			} else {
-				if tok[:len("https://copilot.tencent.com")] != "https://copilot.tencent.com" ||
-					acct[:len("https://copilot.tencent.com")] != "https://copilot.tencent.com" {
-					t.Errorf("cn token/account endpoints should be copilot.tencent.com: %q %q", tok, acct)
+				if tok[:len("https://www.workbuddy.cn")] != "https://www.workbuddy.cn" ||
+					acct[:len("https://www.workbuddy.cn")] != "https://www.workbuddy.cn" {
+					t.Errorf("cn token/account endpoints should be workbuddy.cn: %q %q", tok, acct)
 				}
 			}
 		})

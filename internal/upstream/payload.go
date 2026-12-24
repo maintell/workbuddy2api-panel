@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"log"
 	"strings"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
 )
 
 // PrepareBodyOpt 单 pass 改写；sanitize=false 时行为完全还原（仅强制 stream + 归一化 tool_choice）。
 func PrepareBodyOpt(src []byte, sanitize bool) []byte {
-	return PrepareBodyOptWithEffortsAndDefault(src, sanitize, nil, nil)
+	return PrepareBodyOptWithHarness(src, sanitize, nil, nil, defaultCliVersionCN)
 }
 
 // PrepareBodyOptWithEfforts 在 PrepareBodyOpt 基础上按模型 supportedEfforts 降级 reasoning_effort：
@@ -22,13 +24,29 @@ func PrepareBodyOpt(src []byte, sanitize bool) []byte {
 //
 // 向后兼容封装：不传 defaultEfforts（无模型声明默认档），thinking.go 回退硬编码 high。
 func PrepareBodyOptWithEfforts(src []byte, sanitize bool, efforts map[string][]string) []byte {
-	return PrepareBodyOptWithEffortsAndDefault(src, sanitize, efforts, nil)
+	return PrepareBodyOptWithHarness(src, sanitize, efforts, nil, defaultCliVersionCN)
 }
 
 // PrepareBodyOptWithEffortsAndDefault 完整管线：efforts 降级 + thinking.go 按
 // defaultEfforts（模型声明默认档）补档。defaultEfforts 为 nil 时与旧行为一致
 // （deepseek 缺档回退硬编码 high）。
 func PrepareBodyOptWithEffortsAndDefault(src []byte, sanitize bool, efforts map[string][]string, defaultEfforts map[string]string) []byte {
+	return PrepareBodyOptWithHarness(src, sanitize, efforts, defaultEfforts, defaultCliVersionCN)
+}
+
+// PrepareBodyOptWithHarness 同 PrepareBodyOptWithEffortsAndDefault，并显式指定
+// harnessMetadata.harnessVersion（官方 CLI 5.13.x = 内置 CLI 版本，如 2.185.0；
+// 空值回落 defaultCliVersionCN）。contextWindowId 由入站 body 稳定派生，保证
+// 同输入字节级确定（缓存/重试幂等）。
+func PrepareBodyOptWithHarness(src []byte, sanitize bool, efforts map[string][]string, defaultEfforts map[string]string, harnessVersion string) []byte {
+	return PrepareBodyOptWithHarnessAndContext(src, sanitize, efforts, defaultEfforts, harnessVersion, "")
+}
+
+// PrepareBodyOptWithHarnessAndContext 同 PrepareBodyOptWithHarness，并允许调用方
+// 传入稳定的 contextWindowKey（客户端 prepareBody 传会话 ID）：官方 harnessMetadata
+// 的 contextWindowId 在同一会话内稳定；contextKey 为空时回落按本次 body 派生
+// （同 body 仍字节级确定，供测试与无会话场景幂等重试）。
+func PrepareBodyOptWithHarnessAndContext(src []byte, sanitize bool, efforts map[string][]string, defaultEfforts map[string]string, harnessVersion, contextKey string) []byte {
 	if len(src) == 0 {
 		return src
 	}
@@ -36,6 +54,10 @@ func PrepareBodyOptWithEffortsAndDefault(src []byte, sanitize bool, efforts map[
 	if err := json.Unmarshal(src, &obj); err != nil {
 		return src
 	}
+	if strings.TrimSpace(contextKey) == "" {
+		contextKey = string(src)
+	}
+	contextWindowID := asUUID(session.TurnRequestID(contextKey))
 	obj["stream"] = true
 	// max_completion_tokens → max_tokens 翻译（吸收上游 PR #116，Closes #117）：
 	// OpenAI 规范里 max_tokens 已 deprecated、max_completion_tokens 是新字段；
@@ -49,13 +71,17 @@ func PrepareBodyOptWithEffortsAndDefault(src []byte, sanitize bool, efforts map[
 	if _, has := obj["stream_options"]; !has {
 		obj["stream_options"] = map[string]any{"include_usage": true}
 	}
-	// extra_vars：实测 5.9.3 桌面端每次 chat 都带，形如
-	// {"growthEvent":"[{\"eventCode\":\"chat_request_send\",…}]","initiator":"user"}。
-	// 缺省时只补身份段 initiator；growthEvent 是逐请求埋点（含 inputLength/模式等），
-	// 照抄固定值反而失真，故不伪造。显式带则原样透传。
-	if _, has := obj["extra_vars"]; !has {
-		obj["extra_vars"] = map[string]any{"initiator": "user"}
+	// cache_retention：官方 CLI 5.11.x 起主对话必发，默认 "long"；显式带则保留。
+	if _, has := obj["cache_retention"]; !has {
+		obj["cache_retention"] = "long"
 	}
+	// extra_vars：官方 CLI 5.13.x 每次主对话必带官方身份段：
+	//   {"harnessMetadata":"{\"schemaVersion\":1,\"harnessVersion\":\"2.185.0\",...}",
+	//    "initiator":"user","interactionType":"prompt"}
+	// 5.13.x 风控会校验该段是否缺失/过期（旧版仅补 initiator，已属过期形态）。
+	// growthEvent 是逐请求埋点（含 inputLength/模式等），照抄固定值反而失真，仍不伪造。
+	// 客户端显式带 extra_vars 时只补缺失键，不覆盖已有值。
+	ensureOfficialExtraVars(obj, harnessVersion, contextWindowID)
 	normalizeToolChoice(obj)
 	normalizeToolPatterns(obj)
 	normalizeRoles(obj)
@@ -103,6 +129,55 @@ func PrepareBodyOptWithEffortsAndDefault(src []byte, sanitize bool, efforts map[
 		return src
 	}
 	return out
+}
+
+// harnessMetadata 官方 CLI 写入 extra_vars.harnessMetadata 的 JSON 串结构
+// （字段顺序与 5.13.2/5.13.4 实抓一致：schemaVersion → harnessVersion → stepIndex
+// → contextWindowId → agent.depth）。
+type harnessMetadata struct {
+	SchemaVersion   int    `json:"schemaVersion"`
+	HarnessVersion  string `json:"harnessVersion"`
+	StepIndex       int    `json:"stepIndex"`
+	ContextWindowID string `json:"contextWindowId"`
+	Agent           struct {
+		Depth int `json:"depth"`
+	} `json:"agent"`
+}
+
+// ensureOfficialExtraVars 补齐官方 CLI 5.13.x 必发的 extra_vars 身份段。
+// 缺省或已带但缺键时补缺失字段；客户端显式给的值（如 initiator=agent、
+// growthEvent、已有 harnessMetadata）一律不覆盖。
+func ensureOfficialExtraVars(obj map[string]any, harnessVersion, contextWindowID string) {
+	ev, ok := obj["extra_vars"].(map[string]any)
+	if !ok {
+		if _, exists := obj["extra_vars"]; exists {
+			return // 非对象形态属客户端畸形/扩展数据，原样透传
+		}
+		ev = map[string]any{}
+		obj["extra_vars"] = ev
+	}
+	if _, has := ev["initiator"]; !has {
+		ev["initiator"] = "user"
+	}
+	if _, has := ev["interactionType"]; !has {
+		ev["interactionType"] = "prompt"
+	}
+	if _, has := ev["harnessMetadata"]; has {
+		return
+	}
+	if strings.TrimSpace(harnessVersion) == "" {
+		harnessVersion = defaultCliVersionCN
+	}
+	meta := harnessMetadata{
+		SchemaVersion:   1,
+		HarnessVersion:  harnessVersion,
+		StepIndex:       0,
+		ContextWindowID: contextWindowID,
+	}
+	meta.Agent.Depth = 0
+	if raw, err := json.Marshal(meta); err == nil {
+		ev["harnessMetadata"] = string(raw)
+	}
 }
 
 // translateMaxCompletionTokens 把 OpenAI 别名 max_completion_tokens 翻译为上游

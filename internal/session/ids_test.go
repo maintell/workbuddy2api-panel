@@ -59,6 +59,10 @@ func TestNewMessageIDFormat(t *testing.T) {
 				t.Fatalf("NewMessageID() = %q has non-hex char %q", id, ch)
 			}
 		}
+		// UUIDv7 位形：版本 nibble=7、变体 nibble∈{8,9,a,b}（官方 5.13.x 同形）。
+		if id[12] != '7' || !strings.ContainsRune("89ab", rune(id[16])) {
+			t.Fatalf("NewMessageID() = %q not UUIDv7 shape (version=%c variant=%c)", id, id[12], id[16])
+		}
 	}
 }
 

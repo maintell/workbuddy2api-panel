@@ -73,8 +73,9 @@ type SearchOutcome struct {
 //
 // 复用 ChatHeaders 的桌面端头族（UA 三段式 / X-CodeBuddy-Request / Authorization /
 // X-User-Id / 企业与域头 / X-Agent-Intent + X-Agent-Purpose + X-Private-Data +
-// X-IDE-* + X-Product=SaaS / 会话头族 X-Conversation-* + X-Request-ID +
-// acp-connection-id + traceparent/b3 链路族），再按官方 WebSearchTool 覆盖两处：
+// X-Agent-Core + X-Feature-Module + X-IDE-* + X-Product=SaaS / 会话头族
+// X-Conversation-* + X-Request-ID + traceparent/b3 链路族），再按官方 WebSearchTool
+// 覆盖两处：
 //   - Content-Type：官方搜索为 application/json;charset=UTF-8
 //     （chat 形态是不带 charset 的 application/json）
 //   - X-Agent-Runtime：官方 2.166.0 起必发，无 runtime 时回落 "other"

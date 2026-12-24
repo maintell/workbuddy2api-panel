@@ -54,7 +54,7 @@
 
 ## 项目简介
 
-WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾讯 CodeBuddy（`copilot.tencent.com`）账号包装为统一的 `/v1/chat/completions` 服务。
+WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾讯 WorkBuddy / CodeBuddy（CN 主入口 `www.workbuddy.cn`、国际版 `www.workbuddy.ai`）账号包装为统一的 `/v1/chat/completions` 服务。
 
 - 官方不提供 OpenAI 形态的开放 API，本项目通过 **OAuth 设备授权**（面板「添加账号」或 `login.sh`）获取账号凭证，在网关侧做 token 自动刷新、账号池调度与流量治理；
 - 面向 **个人多账号** 场景：多账号共享、单号故障自动换号、冷却 / 熔断防止雪崩、会话粘性保证多轮上下文不跳号；
@@ -200,25 +200,27 @@ WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾
 
 > 上游仓库此后已删除，上述第二轮（`ea8b1e5`）即其**删库前的最后一次更新**，本分支已完整吸收。此后本仓库与上游不再有同步关系，演进以本仓库为准。
 
-### 客户端对齐（5.13.1 / 5.12.4，2026-12-14）
+### 客户端对齐（5.13.2 / 5.13.4，2026-12-24）
 
-WorkBuddy 桌面端更新到 **CN 5.13.1 / 国际版 5.12.4**（两侧版本号继续分叉），内置 CLI 也随之分叉为 **CN 2.185.0 / 国际 2.181.0**。取证方式：解 `app.asar` 读 `buildVlmGatewayHeaders` / `applyGatewayHeaders` / `VlmUpstream` / 新增的 `client-identity` 源码，并用 TLS 中间人（hosts + 自建 CA + 443 终结）抓到带真实登录态的 `POST /v2/chat/completions`（**47 个头、200、body 49 435 → 130 319 字节**）。
+WorkBuddy 桌面端更新到 **CN 5.13.2 / 国际版 WorkBuddy AI 5.13.4**，两侧内置 CLI 均为 **2.185.0**。取证方式：解 `app.asar` 读 `main/c*` 与 `cli/dist/codebuddy-lite-wb.mjs` 的模型请求头/体构造，并用 `ACC_PRODUCT_CONFIG_V3` 指向本地录制器 + 桌面环境变量直连抓取 `POST /v2/chat/completions`（真实 gzip 体与头）。
 
-| 项 | 实测（5.12.x） | 本仓库处理 |
+| 项 | 实测（5.13.2 / 5.13.4） | 本仓库处理 |
 |---|---|---|
-| User-Agent | CN `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`；国际 `WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0` | 版本与 CLI 段都按 realm 取，slug 按 realm |
-| `X-Client-Version` / `-Platform` / `-Product` | 5.11.x 引入后未变：版本同客户端（CN `5.13.1` / 国际 `5.12.4`）/ `windows` / `workbuddy-ai`（CN 为 `WorkBuddy`） | 发送（Product 与 UA 第二段同源） |
-| `X-Agent-Runtime` | `local-agent`（独立 CLI 直连时是 `other`） | 新增发送 |
-| `baggage` | `buddyId=,buddyName=,codebuddy.session_id=…,codebuddy.conversation_request_id=…` | 新增发送 |
-| 请求体 | 恒 gzip（`Content-Encoding: gzip`），49 435 字节压缩体 → 解压 130 319 | 出站压缩（失败退回明文） |
-| `extra_vars` | 主对话 `{growthEvent:"[…]",initiator:"user"}`；5.11.x 起另带 `harnessMetadata`（5.12.x 增 `contextWindowId`）（`{schemaVersion,harnessVersion,stepIndex,agent:{depth}}`），内部子调用 `initiator` 为 `agent` | 缺省补 `initiator=user`，其余原样透传（不伪造 harness 自报段） |
-| `cache_retention` | 5.11.x 新增顶层字段，实测 `"long"` | 不伪造，客户端带了照常透传 |
-| `X-IDE-*` / `X-Private-Data` | `WorkBuddy` / `5.13.1`·`5.12.4` / `true` | 已对齐 |
-| `X-Domain` | `www.codebuddy.cn`（CN）/ `www.workbuddy.ai`（国际） | 已一致 |
-| `X-Request-ID` = `X-Conversation-Message-ID` | 同值 32 hex；`X-Conversation-Request-ID` = `X-Root-Request-ID` | 已一致 |
+| User-Agent | CN `WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0`；国际 `WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0` | 版本与 CLI 段都按 realm 取，slug 按 realm |
+| `X-Agent-Core` / `X-Feature-Module` | 必带 `X-Agent-Core=agent-cli`；桌面托管时 IDE=WorkBuddy → `X-Feature-Module` 为空串但**头存在** | 新增显式发送（缺失是 5.13.x 可判别的旧形态） |
+| `X-Agent-Runtime` | 桌面 WorkbuddyAdapter 在 prompt meta 注入 `codebuddy.ai/agentRuntime=local-agent`；独立 CLI 默认 `other` | 保持 `local-agent`（桌面托管形态） |
+| `X-Private-Data` | CN 个人号默认模型优化开启 → `false`；CN 企业号/国际版默认关闭 → `true` | 按 realm / `EnterpriseID` 取值，不再恒 `true` |
+| `X-Client-Version` / `-Platform` / `-Product` | 仅主进程第一方请求由 `client-identity` 注入；**内置 CLI 的 chat 路径 5.13.2/5.13.4 已不发** | chat 不再发送（旧 5.11.x 抓包口径已过期） |
+| `acp-connection-id` | 5.13.2/5.13.4 内置 CLI chat 路径不再发送 | 已移除 |
+| `baggage` | `codebuddy.session_id=<会话>,workbuddy.client_platform=pc,codebuddy.conversation_request_id=<轮次>`（旧 `buddyId/buddyName` 空键已无） | 更新为官方顺序与字段 |
+| `X-Stainless-*` | package-version `7.39.0`、runtime-version `v24.19.0`、arch x64 / lang js / os Windows / runtime node | 值已对齐 |
+| 会话/链路 ID | `X-Conversation-ID` 为带连字符 UUIDv7；`X-Request-ID`/`X-Conversation-Message-ID`/`X-Conversation-Request-ID`/`X-Root-Request-ID` 为 32 位 UUIDv7 hex | 生成器改为 UUIDv7 位形（含派生 ID 的版本/变体位钳制） |
+| 请求体 | 恒 gzip（`Content-Encoding: gzip`），顶层含 `cache_retention:"long"`；`extra_vars` 含 `harnessMetadata`（`schemaVersion:1` / `harnessVersion:"2.185.0"` / `stepIndex:0` / `contextWindowId` UUIDv7 / `agent.depth:0`）+ `initiator:"user"` + `interactionType:"prompt"` | 缺省补齐官方身份段与 `cache_retention`；已有字段不覆盖 |
+| `X-IDE-*` | `WorkBuddy` / 版本 CN `5.13.2`、国际 `5.13.4` | 已对齐 |
+| `X-Domain` | 账号登录域（新登录为 `www.workbuddy.cn` / `www.workbuddy.ai`）；旧凭证保留原值透传 | 已对齐 |
+| 登录/刷新端点 | OAuth device flow 与刷新均走官方 product.json 主入口 `www.workbuddy.cn` / `www.workbuddy.ai`；登录请求头带最新 UA 与 `X-Domain=<主机>` | `internal/panel/login.go`、`cmd/login` 同步迁移；`domain` 缺失回落主入口 authority |
 | billing UA | `axios/1.16.1`（主进程内置 axios，未套 WorkBuddy 指纹） | billing 域改用该值 |
-| 端点 | `www.workbuddy.cn` / `www.workbuddy.ai`；`copilot.tencent.com` 是官方 product.json 里 NetworkFailover 的**备选**入口（同网关，同返 openresty 401） | CN chatBase 默认已对齐官方桌面端**主入口** `www.workbuddy.cn`（2026-12-24）；需要回退备选时用 `cn.chat_base` 覆盖 |
-| `X-Stainless-*` | 字段值同前（pkg 6.25.0、runtime-version `v22.21.1`） | 值已一致（大小写仍由 Go canonicalize） |
+| 端点 | `www.workbuddy.cn` / `www.workbuddy.ai`；`copilot.tencent.com` 仅是 product.json 里 NetworkFailover 的**备选**入口（同网关，同返 openresty 401） | CN chat/refresh/OAuth 默认走 `www.workbuddy.cn`；需要回退备选时用 `cn.chat_base` 覆盖 |
 
 实测踩到的几个坑，供下次复核参考：
 
@@ -570,6 +572,8 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 **401 专项**：chat / 搜索路径收到 `401` 时先按官方客户端口径「业务 401 立即刷新」——**强制刷新一次 token 并同号重试**；刷新成功且重试成功则账号保持健康；刷新被拒（12153 等）或新 token 仍 401 → `ErrSessionDead` 禁用。此前 401 落 `ErrClient`（只换号 + 连败降权、不禁用）：全池会话被吊销时每个请求轮转 3 个号后恒 503 `no_healthy_account`，面板却仍显示账号健康（2026-12-24 uat-ubuntu 实案）。
 
 **CN 对话端点对齐**（2026-12-24）：CN 的 `chatBase` 默认必须是官方桌面端主入口 `https://www.workbuddy.cn`（product.json endpoint）；`copilot.tencent.com` 只是 NetworkFailover 的备选入口。历史默认走备选入口发「已对齐桌面端 UA/头族」的 chat 属于可判别的非官方形态：上游**首次请求放行 200 后即吊销整个会话**（随后 401 `Session has been revoked`、refresh `12153 refresh token revoked`），表现为「账号一被用于对话就 session dead、未用过的号长期有效」。配置 `cn.chat_base` 仅作回退备选入口用（装配期字段，保存需重启）。
+
+**5.13.x 客户端身份对齐**（2026-12-24 二次修复，v1.15.22）：仅把 chatBase 切到 `www.workbuddy.cn` 后，重登账号仍会一次对话即被吊销——上游进一步校验 5.13.2/5.13.4 内置 CLI 的请求形态。本次补齐：`X-Agent-Core=agent-cli` 与显式空值 `X-Feature-Module`；`X-Private-Data` 按 realm/企业版（CN 个人 `false`、CN 企业/global `true`）；`X-Stainless-*` 升至 `7.39.0`/`v24.19.0`；版本号升至 CN `5.13.2`/global `5.13.4`、CLI 两侧 `2.185.0`；请求体补 `extra_vars.harnessMetadata`（`harnessVersion=2.185.0`）/`interactionType=prompt` 与 `cache_retention=long`；移除过期的 `X-Client-*`/`acp-connection-id`；ID 采用 UUIDv7 形态；OAuth 设备流与 `cmd/login` 同步迁到 `www.workbuddy.cn` 并带最新 UA/`X-Domain`（旧登录入口 `copilot.tencent.com` 已停用，登录落盘 `domain` 缺失也不再回落旧域）。
 
 请求体解析失败（`11101`）与内容拦截一样**不罚账号**：问题在请求内容而非账号健康。网关不做请求体截断与预拦截，`11101` 均为客户端发来的畸形 JSON。
 
@@ -941,9 +945,9 @@ http://127.0.0.1:7863/panel/
 
 上游接口均为 CodeBuddy 官方 CLI / 插件使用的**非公开 / 逆向接口**，未见公开 API 文档；路径及 Host 以代码内常量为准（见文末出处表）。各 base：
 
-- **`www.workbuddy.cn`（CN 默认主入口，`chatBase`）**：聊天补全（SSE）、token 刷新、模型目录、growth 域（任务 / 旅行 / streak）；官方桌面端 product.json 的主入口。`copilot.tencent.com` 是官方 NetworkFailover 的**备选**入口（同网关、路径同构），`cn.chat_base` 可覆盖回它
-- **`copilot.tencent.com`**：仅 OAuth device flow（`auth/state`、`auth/token`、`login/account`，`internal/panel/login.go` 的 CLI 口径）
+- **`www.workbuddy.cn`（CN 默认主入口，`chatBase`）**：聊天补全（SSE）、token 刷新、模型目录、growth 域（任务 / 旅行 / streak）、OAuth 设备流（`auth/state`、`auth/token`、`login/account`）；官方桌面端 5.13.2 product.json 的主入口。`copilot.tencent.com` 是官方 NetworkFailover 的**备选**入口（同网关、路径同构），`cn.chat_base` 可覆盖回它
 - **`www.codebuddy.cn`（billing 域）**：每日签到、余额查询、活跃上报（`/v2/report`）
+- **`copilot.tencent.com`**：旧版 CLI 域/NetworkFailover 备选入口；当前 OAuth 设备流已随 5.13.x 官方客户端迁至 `www.workbuddy.cn`（仅 `cn.chat_base` 可显式回退）
 
 | 相对路径（绝对路径见出处表） | 方法 | 用途 |
 |---|---|---|

@@ -16,23 +16,27 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
 
 const (
-	upstreamBaseCN      = "https://copilot.tencent.com"
+	upstreamBaseCN      = "https://www.workbuddy.cn"
 	upstreamBaseGlobal  = "https://www.workbuddy.ai"
-	clientUA            = "CLI/2.63.2 CodeBuddy/2.63.2"
-	originRefererCN     = "https://www.codebuddy.cn"
+	clientUACN          = "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
+	clientUAGlobal      = "WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0"
+	originRefererCN     = "https://www.workbuddy.cn"
 	originRefererGlobal = "https://www.workbuddy.ai"
 )
 
 // loginEndpoints 按 realm 返回设备授权三端点（auth/state、token、account）+ Origin。
-// realm=="global" → 国际版（workbuddy.ai 同域）；cn/非法/缺省 → CN（零回归）。
+// realm=="global" → 国际版（workbuddy.ai 同域）；cn/非法/缺省 → CN（product.json
+// 主入口 www.workbuddy.cn，2026-12-24 起与官方 5.13.2 客户端一致）。
 func loginEndpoints(realm string) (state, token, account, origin string) {
 	if realm == "global" {
 		base := upstreamBaseGlobal
@@ -57,7 +61,16 @@ func commonHeaders(req *http.Request, origin string) {
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	req.Header.Set("Origin", origin)
 	req.Header.Set("Referer", origin+"/")
-	req.Header.Set("User-Agent", clientUA)
+	ua := clientUACN
+	if strings.Contains(origin, "workbuddy.ai") {
+		ua = clientUAGlobal
+	}
+	req.Header.Set("User-Agent", ua)
+	// 官方 5.13.x AccountScopedExternalLinkAuthenticationProvider 设备流请求
+	// 由 enterpriseHeaders() 带 X-Domain=<endpoint authority>（主入口域名）。
+	if u, err := url.Parse(origin); err == nil && u.Host != "" {
+		req.Header.Set("X-Domain", u.Host)
+	}
 }
 
 // validUID 校验上游返回的 uid 是否可安全用于拼文件名。
@@ -216,12 +229,20 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
+	domain := strings.TrimSpace(tok.Domain)
+	if domain == "" {
+		// 官方 5.13.x 登录响应带 domain；缺失时回落当前主入口 authority，
+		// 不再落回旧的 www.codebuddy.cn。
+		if u, err := url.Parse(origin); err == nil && u.Host != "" {
+			domain = u.Host
+		}
+	}
 	a := &auth.Auth{
 		AccessToken:     tok.AccessToken,
 		RefreshToken:    tok.RefreshToken,
 		ExpiresAt:       now.Add(time.Duration(tok.ExpiresIn) * time.Second).Unix(),
 		LastRefreshTime: now.Unix(), // 刚登录 = 刚完成一次会话签发，官方客户端同样以登录时刻起算 24h
-		Domain:          tok.Domain,
+		Domain:          domain,
 		UID:             acct.UID,
 		EnterpriseID:    acct.EnterpriseID,
 		Nickname:        acct.Nickname,

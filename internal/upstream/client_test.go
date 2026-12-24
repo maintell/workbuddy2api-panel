@@ -314,7 +314,8 @@ func TestRefreshSessionDead(t *testing.T) {
 
 func TestChatStreamSendsHeadersAndStreamTrue(t *testing.T) {
 	var gotAuth, gotUID, gotProduct string
-	var gotAgentIntent, gotPrivateData, gotACP, gotTraceparent, gotB3, gotB3Parent string
+	var gotAgentIntent, gotAgentCore, gotPrivateData, gotFeatureModule, gotTraceparent, gotB3, gotB3Parent string
+	var gotFeaturePresent, gotACP bool
 	var gotMachine, gotSession, gotOrigin, gotReferer string
 	var gotBody []byte
 	c := testClient(func(r *http.Request) (*http.Response, error) {
@@ -322,8 +323,11 @@ func TestChatStreamSendsHeadersAndStreamTrue(t *testing.T) {
 		gotUID = r.Header.Get("X-User-Id")
 		gotProduct = r.Header.Get("X-Product")
 		gotAgentIntent = r.Header.Get("X-Agent-Intent")
+		gotAgentCore = r.Header.Get("X-Agent-Core")
 		gotPrivateData = r.Header.Get("X-Private-Data")
-		gotACP = r.Header.Get("acp-connection-id")
+		gotFeatureModule = r.Header.Get("X-Feature-Module")
+		_, gotFeaturePresent = r.Header["X-Feature-Module"]
+		_, gotACP = r.Header["Acp-Connection-Id"]
 		gotTraceparent = r.Header.Get("traceparent")
 		gotB3 = r.Header.Get("b3")
 		gotB3Parent = r.Header.Get("X-B3-ParentSpanId")
@@ -350,12 +354,19 @@ func TestChatStreamSendsHeadersAndStreamTrue(t *testing.T) {
 	if gotAuth != "Bearer at" || gotUID != "u1" || gotProduct != "SaaS" {
 		t.Errorf("headers: auth=%q uid=%q product=%q", gotAuth, gotUID, gotProduct)
 	}
-	// 桌面端 5.8.3 必发：X-Agent-Intent / X-Private-Data / acp-connection-id / 链路族。
-	if gotAgentIntent != "craft" || gotPrivateData != "true" {
-		t.Errorf("agent headers: intent=%q privateData=%q", gotAgentIntent, gotPrivateData)
+	// 5.13.2/5.13.4 内置 CLI：企业号 Private-Data=true、Agent-Core=agent-cli、
+	// X-Feature-Module 显式空值；旧 acp-connection-id 已移除。
+	if gotAgentIntent != "craft" || gotPrivateData != "true" || gotAgentCore != "agent-cli" {
+		t.Errorf("agent headers: intent=%q privateData=%q core=%q", gotAgentIntent, gotPrivateData, gotAgentCore)
 	}
-	if gotACP == "" || gotTraceparent == "" || gotB3 == "" || gotB3Parent == "" {
-		t.Errorf("link headers missing: acp=%q traceparent=%q b3=%q parent=%q", gotACP, gotTraceparent, gotB3, gotB3Parent)
+	if !gotFeaturePresent || gotFeatureModule != "" {
+		t.Errorf("X-Feature-Module present=%v value=%q, want present empty", gotFeaturePresent, gotFeatureModule)
+	}
+	if gotACP {
+		t.Error("legacy acp-connection-id should not be sent")
+	}
+	if gotTraceparent == "" || gotB3 == "" || gotB3Parent == "" {
+		t.Errorf("link headers missing: traceparent=%q b3=%q parent=%q", gotTraceparent, gotB3, gotB3Parent)
 	}
 	// 桌面端从不发送（取证：app.asar 全量检索 0 命中）：这些头出现即暴露网关身份。
 	if gotMachine != "" || gotSession != "" || gotOrigin != "" || gotReferer != "" {

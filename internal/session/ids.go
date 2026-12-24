@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"time"
 )
 
 // ResolveConversationID 从请求体提取会话头族的 conversationId（snake/camel 双形态，
@@ -44,16 +45,51 @@ func ResolveConversationID(body []byte) string {
 	return strOrEmpty(obj["conversationId"])
 }
 
-// NewMessageID 生成消息级 ID：32 位 hex（UUID v4 去横线的长度形态），对齐官方
-// X-Request-ID / X-Conversation-Message-ID。crypto/rand 失败（理论上不可能）时回落
-// math/rand/v2 双 uint64 拼 32 hex——恒 32 hex、恒合法，可安全用作 B3 TraceId。
+// NewMessageID 生成消息级 ID：32 位 hex（UUID v7 去横线形态），对齐官方
+// 5.13.x 客户端的 X-Request-ID / X-Conversation-Message-ID / X-Conversation-Request-ID
+// （12 位毫秒时间戳 + 版本位 7 + 变体位 10xx）。crypto/rand 失败（理论上不可能）时回落
+// math/rand/v2 双 uint64 拼 32 hex——仍保持 UUIDv7 位形，可安全用作 B3 TraceId。
 func NewMessageID() string {
 	b := make([]byte, 16)
-	if _, err := cryptorand.Read(b); err == nil {
-		return hex.EncodeToString(b)
+	ms := uint64(time.Now().UnixMilli())
+	for i := 5; i >= 0; i-- {
+		b[i] = byte(ms)
+		ms >>= 8
 	}
-	// 熵源故障的极端兜底：仍保证 32 hex（fallbackID 不 panic、不空串）。
-	return fmt.Sprintf("%016x%016x", uint64(rand.Uint64())|1, rand.Uint64())
+	if _, err := cryptorand.Read(b[6:]); err != nil {
+		v := rand.Uint64()
+		for i := 0; i < 8; i++ {
+			b[6+i] = byte(v >> (56 - 8*i))
+		}
+	}
+	b[6] = (b[6] & 0x0f) | 0x70 // version 7
+	b[8] = (b[8] & 0x3f) | 0x80 // variant 10xx
+	return hex.EncodeToString(b)
+}
+
+// shapeUUIDv7Hex 把任意 32 位 hex 的版本位/变体位钳制成合法 UUIDv7（去横线）形态：
+// 纯派生 ID（RequestIDForKey / TurnRequestID）保持稳定且唯一，同时满足官方 5.13.x
+// 客户端 conversationRequestId 校验的 `^[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}$`。
+func shapeUUIDv7Hex(s string) string {
+	if len(s) != 32 {
+		return s
+	}
+	b := []byte(s)
+	b[12] = '7'
+	const variant = "89ab"
+	switch b[16] {
+	case '0', '1', '2', '3':
+		b[16] = '8'
+	case '4', '5', '6', '7':
+		b[16] = '9'
+	case '8', '9', 'a', 'b':
+		b[16] = 'a'
+	case 'c', 'd', 'e', 'f':
+		b[16] = 'b'
+	default:
+		b[16] = variant[len(s)%4]
+	}
+	return string(b)
 }
 
 // deriveSalt 进程启动随机盐：对所有稳定聚合 ID 的纯派生统一加盐，使派生值无法
@@ -75,7 +111,7 @@ func RequestIDForKey(key string) string {
 		return NewMessageID()
 	}
 	sum := sha256.Sum256([]byte(deriveSalt + "|" + key))
-	return hex.EncodeToString(sum[:16])
+	return shapeUUIDv7Hex(hex.EncodeToString(sum[:16]))
 }
 
 // TurnKey 派生「对话轮级」聚合键：body 里**最后一条** role=="user" 消息的
@@ -225,5 +261,5 @@ func TurnRequestID(turnKey string) string {
 		return NewMessageID()
 	}
 	sum := sha256.Sum256([]byte(deriveSalt + "|" + turnKey))
-	return hex.EncodeToString(sum[:16])
+	return shapeUUIDv7Hex(hex.EncodeToString(sum[:16]))
 }
