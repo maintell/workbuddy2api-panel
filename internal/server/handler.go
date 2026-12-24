@@ -871,12 +871,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		heldUID = acct.UID
 
 		// token 临近过期 → 先 refresh（失败冷却换号）
+		refreshed := false
 		if acct.NeedsRefresh(h.cfg.RefreshSkew) {
 			if err := h.cfg.Upstream.RefreshToken(acct); err != nil {
 				lastErr = err
 				var ue *upstream.Error
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-					h.cfg.Pool.Disable(acct.UID, "refresh session dead")
+					h.cfg.Pool.Disable(acct.UID, upstream.SessionDeadReason(ue.Msg))
 				} else {
 					h.cfg.Pool.NoteError(acct.UID)
 				}
@@ -886,6 +887,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
+			refreshed = true
 			if err := acct.SaveAtomic(); err != nil {
 				// 刷新成功但落盘失败：下次启动会用旧 token，必须暴露
 				log.Printf("ERR: [server] chat refresh acct=%s: save auth failed: %v", logfmt.Label(acct.UID, acct.Nickname), err)
@@ -895,6 +897,62 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 客户端 IP 按请求传递（PassthroughIP 开启时注入；消除共享字段竞态）。
 		attemptStarted := time.Now()
 		rc, status, respBody, terr := h.cfg.Upstream.ChatStreamContext(r.Context(), acct, body, clientIP, chatMeta)
+		// 业务 401：access token 被上游拒绝（提前作废 / 会话吊销）。对齐官方客户端
+		// 「业务 401 立即刷新」——本轮尚未刷新过 → 先强制刷新一次并同号重试（不换号）：
+		//   - 刷新成功、重试成功 → 新 token 可用，账号保持健康（服务端提前作废的
+		//     access token 不必等下一个保活窗口才恢复，也不把健康号误判死）；
+		//   - 刷新成功、仍 401 → 刚签发的新 token 也被拒，会话确已失效 → ErrSessionDead；
+		//   - 本轮已刷新过（刚拿到新 token 就 401）→ 同判 ErrSessionDead；
+		//   - 刷新被上游拒绝（12153 / 429 / 5xx…）→ 按刷新错误处置（与上方预刷新失败
+		//     同口径：12153 禁用、其余喂熔断）；
+		//   - 刷新请求自身没跑完（缺 RT / 网络）→ 保留原 401 分类继续处置。
+		// 无此步时 401 只会落 ErrClient（换号 + 连败，不禁用不透因）：2026-12-24
+		// uat-ubuntu 上 7 个号会话被吊销，全池请求轮转 3 号后恒 503 而面板仍显示健康。
+		if status == http.StatusUnauthorized && r.Context().Err() == nil {
+			if !refreshed {
+				rerr := h.cfg.Upstream.RefreshToken(acct)
+				if rerr == nil {
+					if serr := acct.SaveAtomic(); serr != nil {
+						log.Printf("ERR: [server] chat 401 refresh acct=%s: save auth failed: %v",
+							logfmt.Label(acct.UID, acct.Nickname), serr)
+					}
+					attemptStarted = time.Now()
+					rc, status, respBody, terr = h.cfg.Upstream.ChatStreamContext(r.Context(), acct, body, clientIP, chatMeta)
+					if status == http.StatusUnauthorized {
+						// 刚签发的新 token 仍被拒：不是本地凭据过期，而是上游会话失效。
+						// 401 可能只有 HTML 错误页或非标准体，强制 ErrSessionDead，不能再
+						// 退回 ErrClient 的「只换号」路径。
+						terr = &upstream.Error{Kind: upstream.ErrSessionDead, Status: status, Msg: string(respBody)}
+						rc = nil
+					}
+				} else {
+					var rue *upstream.Error
+					if errors.As(rerr, &rue) {
+						// 刷新被上游明确拒绝/限流（12153 会话已吊销、429、5xx…）：与上方
+						// 预刷新失败同口径处置，刷新错误本身即本次结果（换号/禁用）。
+						lastErr = rerr
+						if rue.Kind == upstream.ErrSessionDead {
+							h.cfg.Pool.Disable(acct.UID, upstream.SessionDeadReason(rue.Msg))
+						} else {
+							h.cfg.Pool.NoteError(acct.UID)
+						}
+						fail(acct.UID)
+						if !rotateBackoff(i, r.Context()) {
+							break
+						}
+						continue
+					}
+					// 刷新请求本身没跑完（缺 RT / 网络 / 解析）：保留原始 401 的 *Error
+					// 分类继续处置（原 401 若已判 ErrSessionDead → 照常禁用），不能被
+					// 刷新异常吞掉。
+					h.cfg.Pool.NoteError(acct.UID)
+				}
+			} else {
+				// 本轮已刷新过（预刷新刚拿到新 token）仍 401：会话确已失效。
+				terr = &upstream.Error{Kind: upstream.ErrSessionDead, Status: status, Msg: string(respBody)}
+				rc = nil
+			}
+		}
 		// 分类信封一次成型：upstream 已在错误路径返回 *upstream.Error（Kind +
 		// Retry-After 头解析）。传输层错误（非 *Error）走抖动换号分支；防御分支
 		// （terr 为 nil 但 status>=400，如 ErrNone 兜底）回落本地 Classify，双保险。
@@ -1484,7 +1542,7 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		}
 		h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "waf 403 block")
 	case upstream.ErrSessionDead:
-		h.cfg.Pool.Disable(uid, "12153 session dead")
+		h.cfg.Pool.Disable(uid, upstream.SessionDeadReason(body))
 	case upstream.ErrNotFound:
 		// 404 短冷却（软冷却），防雪崩。固定 notFoundCooldown，不随 soft_rate 退避：
 		// 偶发路径缺失不是限流信号，不该按限流惩罚升级。

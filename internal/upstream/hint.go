@@ -59,7 +59,7 @@ func GatewayHint(kind ErrKind, msg string, ctx HintContext) string {
 		// 11128 通道校验失败：账号健康，问题在请求指纹/出口通道。给可操作的排查指向。
 		return "upstream rejected the request channel (it may not look like the official client); check user-agent/headers or an intercepting proxy, then retry"
 	case ErrSessionDead:
-		return "account session expired at upstream; the account is disabled until re-login"
+		return "account session is no longer valid at upstream (revoked or expired); the account is disabled until re-login"
 	case ErrHardCredit:
 		return "account credits exhausted at upstream; waiting for daily check-in to restore"
 	case ErrUpstreamBusy:

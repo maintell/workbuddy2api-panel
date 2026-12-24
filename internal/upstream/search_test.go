@@ -228,7 +228,9 @@ func TestSearchHTTPErrorClassified(t *testing.T) {
 		body   string
 		want   ErrKind
 	}{
-		{http.StatusUnauthorized, `<html>401 Authorization Required</html>`, ErrClient},
+		// 2026-12-24：网关 HTML 401 是登录态失效（ClassifyResponse 升级为 ErrSessionDead，
+		// 与 panel 的 IsDeadSessionError 同口径）——此前落 ErrClient 只换号不禁用。
+		{http.StatusUnauthorized, `<html>401 Authorization Required</html>`, ErrSessionDead},
 		{http.StatusTooManyRequests, `{"code":429,"msg":"rate limit exceeded, will reset in 60s"}`, ErrSoftRate},
 		{http.StatusInternalServerError, `{"code":500,"msg":"internal error"}`, ErrServer},
 	}

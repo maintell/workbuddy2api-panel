@@ -127,7 +127,31 @@ var softRateMarkers = []string{
 	"请求过于频繁", "限流",
 }
 
-var sessionDeadMarkers = []string{"Offline user session not found", "12153"}
+// sessionDeadMarkers session 失效判据（**小写子串，大小写不敏感匹配**）：
+//   - offline user session not found：12153「会话不存在」原文；
+//   - 12153：refresh token 吊销 / 重放业务码；
+//   - session has been revoked：Keycloak/APISIX 401 会话吊销描述（2026-12-24 线上
+//     uat-ubuntu 实测，出错时 body 是 HTML 错误页，真实原因只在这个头/文案里）；
+//   - session not active：SSO 会话已结束（Keycloak invalid_grant 常见描述）；
+//   - refresh token revoked：上游 refresh 失败响应里的 invalid_grant 原文。
+var sessionDeadMarkers = []string{
+	"offline user session not found",
+	"12153",
+	"session has been revoked",
+	"session not active",
+	"refresh token revoked",
+}
+
+// hasSessionDeadMarker 判定文本是否带 session 失效判据（大小写不敏感）。
+func hasSessionDeadMarker(s string) bool {
+	lower := strings.ToLower(s)
+	for _, m := range sessionDeadMarkers {
+		if strings.Contains(lower, m) {
+			return true
+		}
+	}
+	return false
+}
 
 // isQueueFullBody 判定渠道级容量满载文案（6021 queue.full.title 家族）。
 // 该形态表明上游推理集群排队队列打满，与具体账号无关；换号在任何时刻都会撞
@@ -578,10 +602,8 @@ func Classify(status int, body string) ErrKind {
 	// sessionDead / accountFault 先于 status==429：账号级终态等不来自愈，限流状态码
 	// 不得掩盖它们（429+14017 必须 accountFault，401+12153 混排 "rate limit" 必须
 	// sessionDead——此层 marker 是精确词，比限流层的大范围子串更具体，具体优先于宽泛）。
-	for _, m := range sessionDeadMarkers {
-		if strings.Contains(body, m) {
-			return ErrSessionDead
-		}
+	if hasSessionDeadMarker(body) {
+		return ErrSessionDead
 	}
 	// WorkBuddy 11128 / 11140 的 msg 同为 "request illegal"，必须按业务码分流：
 	//   - 11128 = 通道校验失败（displayTips: 可能不是官方客户端发送）→ 账号健康，
@@ -691,6 +713,56 @@ func Classify(status int, body string) ErrKind {
 	}
 	// HTTP 200 但业务 code 非 0 且含余额关键词的情况已被上面 hardMarkers 捕获。
 	return ErrNone
+}
+
+// ClassifyResponse 带响应头的错误分类（所有真实 HTTP 调用点走这里；Classify 只
+// 看状态码 + body，保留给无响应头的上下文与既有单测）。
+//
+// 401 是「access token 已不被上游接受」：上游把 401 错误页（openresty / apisix
+// HTML）作为 body，真实原因写在 WWW-Authenticate 头里：
+//
+//	www-authenticate: Bearer realm="copilot", error="invalid_token",
+//	                  error_description="Session has been revoked, please login again"
+//
+// 只看 body 时这类 HTML 401 落 ErrClient（未知 4xx 只换号 + 连败降权，不禁用、
+// 不展示原因）：2026-12-24 uat-ubuntu 上 7 个启用号会话同时被吊销，每个请求轮转
+// 3 个号后都返回 503 no_healthy_account，面板里账号仍是健康态（session_dead_fails=0、
+// cool_kind=0），连败计数只到 1–4。401 在鉴权域意味着该账号登录态已失效（与
+// IsDeadSessionError 对 401 HTML 页的既有口径一致：重试/冷却/换号都无意义，只能
+// 重登），归 ErrSessionDead 走统一禁用并透出重登 hint。
+//
+// 不劫持业务 401：带 JSON 业务体的普通 401（如 {"code":9999,"msg":"bad token"}）
+// 仍走 Classify → ErrClient；只有「响应头/正文带 session 失效判据」或「网关
+// openresty/apisix/HTML 401 错误页」才升级为 ErrSessionDead。
+func ClassifyResponse(status int, header http.Header, body string) ErrKind {
+	kind := Classify(status, body)
+	if kind != ErrClient || status != http.StatusUnauthorized {
+		return kind
+	}
+	if header != nil {
+		for _, v := range header.Values("WWW-Authenticate") {
+			if hasSessionDeadMarker(v) {
+				return ErrSessionDead
+			}
+		}
+	}
+	lower := strings.ToLower(body)
+	if strings.Contains(lower, "openresty") || strings.Contains(lower, "apisix") || strings.Contains(lower, "<html") {
+		return ErrSessionDead
+	}
+	return ErrClient
+}
+
+// SessionDeadReason 归纳 session 失效的账号禁用原因（面板 disabled_reason 展示）。
+// 12153 家族（refresh token 吊销 / 重放）与 401 会话吊销分开标，方便运维区分
+// 「refresh 链路问题」与「登录态被上游吊销」——两者都需重新登录。
+func SessionDeadReason(body string) string {
+	lower := strings.ToLower(body)
+	if strings.Contains(lower, "12153") || strings.Contains(lower, "offline user session not found") ||
+		strings.Contains(lower, "refresh token revoked") {
+		return "12153 session dead"
+	}
+	return "401 session revoked; re-login required"
 }
 
 // apiEnvelope 上游统一信封。
@@ -985,7 +1057,7 @@ func (c *Client) doJSON(req *http.Request) (json.RawMessage, error) {
 		return nil, fmt.Errorf("read body: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		kind := Classify(resp.StatusCode, string(raw))
+		kind := ClassifyResponse(resp.StatusCode, resp.Header, string(raw))
 		ue := &Error{Kind: kind, Status: resp.StatusCode, Msg: truncate(string(raw), 200)}
 		if d, ok := ParseRetryAfter(resp.Header); ok {
 			ue.RetryAfter = d
@@ -997,7 +1069,7 @@ func (c *Client) doJSON(req *http.Request) (json.RawMessage, error) {
 		return nil, fmt.Errorf("parse failed: %w (body: %s)", err, truncate(string(raw), 120))
 	}
 	if env.Code != 0 {
-		kind := Classify(resp.StatusCode, env.Msg)
+		kind := ClassifyResponse(resp.StatusCode, resp.Header, env.Msg)
 		if kind == ErrNone {
 			kind = ErrClient
 		}
@@ -1276,7 +1348,7 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 				log.Printf("ERR: [upstream] chat_stream acct=%s: read body: %v", logfmt.Label(a.UID, a.Nickname), rerr)
 				return nil, 0, nil, fmt.Errorf("read body: %w", rerr)
 			}
-			kind := Classify(resp.StatusCode, string(raw))
+			kind := ClassifyResponse(resp.StatusCode, resp.Header, string(raw))
 			log.Printf("WARN: [upstream] chat_stream acct=%s: upstream %d %s body=%s",
 				logfmt.Label(a.UID, a.Nickname), resp.StatusCode, kind, truncate(string(raw), 200))
 			// ≥400 直接返回（#119 后 global 单路径 /v2，chat 层无 fallback 链）。
@@ -2521,8 +2593,9 @@ func IsAlreadyCheckin(err error) bool {
 // IsDeadSessionError 报告 err 是否表示账号登录态已失效（需人工重新登录）。
 //
 // 两类来源：
-//  1. IdP 业务码 12153 / "Offline user session not found"——refresh token 被上游吊销，
-//     续期直接失败；
+//  1. IdP 业务码 12153 / "Offline user session not found" / 401 会话吊销描述
+//     （"Session has been revoked" 等）——refresh token 或 SSO 会话被上游吊销，
+//     续期直接失败；ClassifyResponse 已把这类 401 归 ErrSessionDead；
 //  2. 网关层 HTML 401（openresty / apisix）——access token 被吊销后，billing 域
 //     （balance / daily-checkin）直接返回无业务码的 HTML 401。
 //
@@ -2536,10 +2609,8 @@ func IsDeadSessionError(err error) bool {
 	if ue.Status != http.StatusUnauthorized {
 		return false
 	}
-	for _, m := range sessionDeadMarkers {
-		if strings.Contains(ue.Msg, m) {
-			return true
-		}
+	if ue.Kind == ErrSessionDead || hasSessionDeadMarker(ue.Msg) {
+		return true
 	}
 	lower := strings.ToLower(ue.Msg)
 	return strings.Contains(lower, "openresty") || strings.Contains(lower, "apisix") || strings.Contains(lower, "<html")

@@ -76,6 +76,7 @@ func (h *Handler) runSearch(ctx context.Context, query string, maxResults int, m
 		}
 		// token 临近过期先刷新：搜索与 chat 共用同一 accessToken，把过期 token
 		// 打到搜索端点会换回 401，被 applyErrorPolicy 当账号故障处置、误伤健康号。
+		refreshed := false
 		if acct.NeedsRefresh(h.cfg.RefreshSkew) {
 			if rerr := h.cfg.Upstream.RefreshToken(acct); rerr != nil {
 				h.cfg.Pool.Release(acct.UID)
@@ -93,6 +94,7 @@ func (h *Handler) runSearch(ctx context.Context, query string, maxResults int, m
 				}
 				continue
 			}
+			refreshed = true
 			if serr := acct.SaveAtomic(); serr != nil {
 				// 刷新成功但落盘失败：下次启动会拿旧 token，必须暴露。
 				log.Printf("ERR: [server] search refresh acct=%s: save auth failed: %v",
@@ -107,6 +109,35 @@ func (h *Handler) runSearch(ctx context.Context, query string, maxResults int, m
 		// meta 在循环外构造（会话头透传 + 轮级聚合键），此处直接复用：
 		// 同一次搜索的换号重试属于同一请求，必须复用同一组会话 ID。
 		out, serr := h.cfg.Upstream.Search(ctx, acct, query, maxResults, meta)
+		// 业务 401（access token 被上游拒绝）：与 chat 同口径，先强制刷新一次并同号
+		// 重试（官方客户端「业务 401 立即刷新」）；刷新成功仍 401 / 本轮已刷新过
+		// 仍 401 → ErrSessionDead（换号不解决，需重登）。
+		if serr != nil && ctx.Err() == nil {
+			var ue *upstream.Error
+			if errors.As(serr, &ue) && ue.Status == http.StatusUnauthorized {
+				refreshFailed := false
+				if !refreshed {
+					if rerr := h.cfg.Upstream.RefreshToken(acct); rerr != nil {
+						serr = rerr
+						refreshFailed = true
+					} else {
+						if saveErr := acct.SaveAtomic(); saveErr != nil {
+							log.Printf("ERR: [server] search 401 refresh acct=%s: save auth failed: %v",
+								logfmt.Label(acct.UID, acct.Nickname), saveErr)
+						}
+						out, serr = h.cfg.Upstream.Search(ctx, acct, query, maxResults, meta)
+					}
+				}
+				// 刷新成功后的新 token 仍 401（或本轮已用过新 token）→ 会话失效。刷新
+				// 本身失败时不改判：保留刷新错误走下方统一错误策略（12153 禁用 / 其余罚）。
+				if !refreshFailed && serr != nil {
+					var ue2 *upstream.Error
+					if errors.As(serr, &ue2) && ue2.Status == http.StatusUnauthorized {
+						serr = &upstream.Error{Kind: upstream.ErrSessionDead, Status: http.StatusUnauthorized, Msg: ue2.Msg}
+					}
+				}
+			}
+		}
 		h.cfg.Pool.Release(acct.UID)
 		if serr == nil {
 			return out, nil

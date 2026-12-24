@@ -554,18 +554,20 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 
 ### 错误分类与账号处置
 
-上游错误由 `Classify` 统一分类（判定优先级：余额耗尽 → session 失效 → 限流文案 → 状态码兜底），账号处置如下：
+上游错误由 `ClassifyResponse`（带响应头；`Classify` 为无头核心）统一分类（判定优先级：余额耗尽 → session 失效 → 限流文案 → 状态码兜底），账号处置如下：
 
 | 分类 | 触发条件 | 账号处置 | 恢复 |
 |---|---|---|---|
 | 余额不足 | HTTP 402 / body 含余额关键词 | 硬冷却到**次日 04:00**（本地时区） | 签到（02/10/20/23 点）余额恢复自动解冻 |
 | 频控 | HTTP 429 / 限流文案（不限状态码） | 软冷却 `soft_rate`（600s 起，连续触发指数退避，封顶 `soft_rate_max`）。**`code 6004`（模型级）带「将在 … 重置」时**冷却到上游重置墙钟并豁免切模型（见[常见问题](#429-code6004模型级限流的冷却语义)） | 到期自动恢复 / 成功清零退避 |
-| Session 失效 | body 含 `Offline user session not found` / `12153` | **连续 3 次**才永久禁用（一次 12153 多为临时抖动：网络 / 闪断 / refresh 竞态）；刷新成功 / 任意成功 / 手工复活清计数 | 人工重新登录（`login.sh`）或 `ReviveDisabled` 复活 |
+| Session 失效 | body 含 `Offline user session not found` / `12153` / `Session has been revoked` / `Session not active`；或 **HTTP 401 + `WWW-Authenticate` 会话吊销描述 / 网关 HTML 401 错误页**（APISIX/Keycloak 吊销时 body 只有 HTML，原因在响应头） | chat / 搜索路径确认后**禁用**并写 `disabled_reason`（`12153 session dead` / `401 session revoked; re-login required`）；保活窗口内的 12153 走**连续 3 次**阈值（单次可能为瞬时抖动：网络 / 闪断 / refresh 竞态；刷新成功 / 任意成功 / 手工复活清计数） | 人工重新登录（`login.sh`）或 `ReviveDisabled` 复活 |
 | 上游 404 | HTTP 404 | 软冷却固定 60s（不随 `soft_rate`、不单独退避） | 到期自动恢复 |
 | 服务端错误 | HTTP ≥500 | 喂连续失败计数，达阈值熔断 | 熔断到期 / 成功清零 |
 | 请求体解析失败 | HTTP 400 + `Unmarshal chat params failed` / code `11101` | **不罚账号，但仍轮转**（客户端畸形 JSON，换号照样 400） | 即时 |
 | 内容拦截 | HTTP 400 + 审核文案 | **不罚账号**，`passthrough` 模式走降级重试 | 即时 |
 | 客户端错误 | 其余 4xx / 业务 `code≠0` | 不处罚，换号重试 | 即时 |
+
+**401 专项**：chat / 搜索路径收到 `401` 时先按官方客户端口径「业务 401 立即刷新」——**强制刷新一次 token 并同号重试**；刷新成功且重试成功则账号保持健康；刷新被拒（12153 等）或新 token 仍 401 → `ErrSessionDead` 禁用。此前 401 落 `ErrClient`（只换号 + 连败降权、不禁用）：全池会话被吊销时每个请求轮转 3 个号后恒 503 `no_healthy_account`，面板却仍显示账号健康（2026-12-24 uat-ubuntu 实案）。
 
 请求体解析失败（`11101`）与内容拦截一样**不罚账号**：问题在请求内容而非账号健康。网关不做请求体截断与预拦截，`11101` 均为客户端发来的畸形 JSON。
 

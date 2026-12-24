@@ -164,7 +164,7 @@ func (c *Client) doSearch(req *http.Request) (*SearchOutcome, error) {
 		return nil, fmt.Errorf("read body: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		kind := Classify(resp.StatusCode, string(raw))
+		kind := ClassifyResponse(resp.StatusCode, resp.Header, string(raw))
 		return nil, &Error{Kind: kind, Status: resp.StatusCode, Msg: truncate(string(raw), 200)}
 	}
 	// 成功响应没有 data 包裹：code/msg 与结果字段同级，用嵌入结构一次性解出。
@@ -177,7 +177,7 @@ func (c *Client) doSearch(req *http.Request) (*SearchOutcome, error) {
 		return nil, fmt.Errorf("parse failed: %w (body: %s)", err, truncate(string(raw), 120))
 	}
 	if parsed.Code != 0 {
-		kind := Classify(resp.StatusCode, parsed.Msg)
+		kind := ClassifyResponse(resp.StatusCode, resp.Header, parsed.Msg)
 		if kind == ErrNone {
 			kind = ErrClient
 		}
